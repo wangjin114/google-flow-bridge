@@ -13,12 +13,14 @@ export interface SavedBounds {
 
 export interface DesktopPrefs {
   closeToTray: boolean;
+  launchAtLogin: boolean;
   trayNoticeShown: boolean;
   bounds?: SavedBounds;
 }
 
 const DEFAULT_PREFS: DesktopPrefs = {
   closeToTray: true,
+  launchAtLogin: false,
   trayNoticeShown: false,
 };
 
@@ -28,6 +30,7 @@ export function loadPrefs(filePath: string): DesktopPrefs {
     const parsed = JSON.parse(readFileSync(filePath, 'utf8')) as Partial<DesktopPrefs>;
     const prefs: DesktopPrefs = {
       closeToTray: typeof parsed.closeToTray === 'boolean' ? parsed.closeToTray : DEFAULT_PREFS.closeToTray,
+      launchAtLogin: typeof parsed.launchAtLogin === 'boolean' ? parsed.launchAtLogin : DEFAULT_PREFS.launchAtLogin,
       trayNoticeShown: typeof parsed.trayNoticeShown === 'boolean' ? parsed.trayNoticeShown : false,
     };
     if (

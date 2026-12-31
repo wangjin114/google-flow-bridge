@@ -100,6 +100,20 @@ export class Store {
       .run(p.id, p.cdpPort, JSON.stringify(p));
     return p;
   }
+  deleteProfile(id: string) {
+    if (id === 'default') throw new InputError('Default profile cannot be deleted', 400);
+    const profile = this.profile(id);
+    if (profile.running) throw new InputError('Stop the profile browser before deleting it', 409);
+    const active = Number(this.db.prepare(
+      "SELECT count(*) n FROM tasks WHERE profile=? AND status IN ('queued','running','needs_user_action','downloading')"
+    ).get(id)!.n);
+    if (active > 0) throw new InputError('Cancel active tasks on this profile before deleting it', 409);
+    return this.transaction(() => {
+      this.db.prepare('DELETE FROM tasks WHERE profile=?').run(id);
+      this.db.prepare('DELETE FROM profiles WHERE id=? COLLATE BINARY').run(id);
+      return profile;
+    });
+  }
 
   createTask(value: unknown, key?: string) {
     const input = CreateTaskInputSchema.parse(value);
@@ -144,10 +158,24 @@ export class Store {
       .map(decode<TaskRecord['logs'][number]>);
     return { ...decode<TaskRecord>(row), logs, assets: this.listAssets({ taskId: id, limit: -1 }).reverse() };
   }
-  listTasks({ status, profileId, limit = 50 }: { status?: TaskStatus; profileId?: string; limit?: number } = {}) {
-    return this.db.prepare(`SELECT id FROM tasks WHERE (? IS NULL OR status=?) AND (? IS NULL OR profile=?)
-      ORDER BY rowid DESC LIMIT ?`).all(status ?? null, status ?? null, profileId ?? null, profileId ?? null, limit)
+  listTasks({ status, profileId, q, limit = 50, offset = 0 }: {
+    status?: TaskStatus; profileId?: string; q?: string; limit?: number; offset?: number;
+  } = {}) {
+    const search = q?.trim().toLowerCase() || null;
+    return this.db.prepare(`SELECT id FROM tasks
+      WHERE (? IS NULL OR status=?)
+        AND (? IS NULL OR profile=?)
+        AND (? IS NULL OR instr(lower(coalesce(json_extract(json, '$.prompt'), '')), ?) > 0)
+      ORDER BY rowid DESC LIMIT ? OFFSET ?`)
+      .all(status ?? null, status ?? null, profileId ?? null, profileId ?? null, search, search, limit, offset)
       .map(row => this.task(String(row.id)));
+  }
+  deleteTask(id: string) {
+    const task = this.task(id);
+    if (['queued', 'running', 'downloading', 'needs_user_action'].includes(task.status))
+      throw new InputError('Cancel the active task before deleting it', 409);
+    this.db.prepare('DELETE FROM tasks WHERE id=?').run(id);
+    return task;
   }
   activeCount() {
     return Number(this.db.prepare("SELECT count(*) n FROM tasks WHERE status IN ('queued','running','needs_user_action','downloading')").get()!.n);
@@ -159,14 +187,36 @@ export class Store {
     const row = this.db.prepare('SELECT json FROM submissions WHERE task=?').get(id);
     return row && decode<string[]>(row);
   }
-  listAssets({ taskId, kind, limit = 50 }: { taskId?: string; kind?: MediaAsset['kind']; limit?: number } = {}) {
-    return this.db.prepare(`SELECT json FROM assets WHERE (? IS NULL OR task=?) AND (? IS NULL OR kind=?)
-      ORDER BY rowid DESC LIMIT ?`).all(taskId ?? null, taskId ?? null, kind ?? null, kind ?? null, limit).map(decode<MediaAsset>);
+  private hydrateAsset(row: Row): MediaAsset {
+    const item = decode<MediaAsset>(row);
+    if (typeof row.prompt === 'string' && !item.prompt) item.prompt = row.prompt;
+    if (typeof row.workflow === 'string' && !item.workflow) item.workflow = row.workflow as MediaAsset['workflow'];
+    return item;
+  }
+  listAssets({ taskId, kind, q, limit = 50, offset = 0 }: {
+    taskId?: string; kind?: MediaAsset['kind']; q?: string; limit?: number; offset?: number;
+  } = {}) {
+    const search = q?.trim().toLowerCase() || null;
+    return this.db.prepare(`SELECT a.json AS json, json_extract(t.json, '$.prompt') AS prompt, json_extract(t.json, '$.workflow') AS workflow
+      FROM assets a LEFT JOIN tasks t ON t.id = a.task
+      WHERE (? IS NULL OR a.task=?)
+        AND (? IS NULL OR a.kind=?)
+        AND (? IS NULL OR instr(lower(coalesce(json_extract(t.json, '$.prompt'), '')), ?) > 0
+             OR instr(lower(coalesce(json_extract(a.json, '$.fileName'), '')), ?) > 0)
+      ORDER BY a.rowid DESC LIMIT ? OFFSET ?`)
+      .all(taskId ?? null, taskId ?? null, kind ?? null, kind ?? null, search, search, search, limit, offset)
+      .map(row => this.hydrateAsset(row));
   }
   asset(id: string) {
-    const row = this.db.prepare('SELECT json FROM assets WHERE id=?').get(id);
+    const row = this.db.prepare(`SELECT a.json AS json, json_extract(t.json, '$.prompt') AS prompt, json_extract(t.json, '$.workflow') AS workflow
+      FROM assets a LEFT JOIN tasks t ON t.id = a.task WHERE a.id=?`).get(id);
     if (!row) throw new InputError('Asset not found', 404);
-    return decode<MediaAsset>(row);
+    return this.hydrateAsset(row);
+  }
+  deleteAsset(id: string) {
+    const asset = this.asset(id);
+    this.db.prepare('DELETE FROM assets WHERE id=?').run(id);
+    return asset;
   }
   addUpload(value: UploadRecord) {
     const upload = UploadRecordSchema.parse(value);
@@ -189,7 +239,13 @@ export class Store {
   event(type: SseEventType, data: SseEvent['data']): SseEvent {
     const body = { type, data, timestamp: now() };
     const result = this.db.prepare('INSERT INTO events(json) VALUES(?)').run(JSON.stringify(body));
-    return { id: String(result.lastInsertRowid), ...body };
+    const id = Number(result.lastInsertRowid);
+    if (id % 200 === 0) this.pruneEvents();
+    return { id: String(id), ...body };
+  }
+  pruneEvents(keep = 2000) {
+    const maxId = this.latestEventId();
+    if (maxId > keep) this.db.prepare('DELETE FROM events WHERE id<=?').run(maxId - keep);
   }
   eventsAfter(id: number, limit = 1000): SseEvent[] {
     return this.db.prepare('SELECT id,json FROM events WHERE id>? ORDER BY id LIMIT ?').all(id, limit)

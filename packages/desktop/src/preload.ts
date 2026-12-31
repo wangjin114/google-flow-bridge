@@ -7,10 +7,27 @@ export interface DesktopStatusPayload {
   dataDir: string;
   outputsDir: string;
   extensionDir: string;
+  cliBinPath: string | null;
+  logFile: string;
   closeToTray: boolean;
+  launchAtLogin: boolean;
   appVersion: string;
   activeTasks: number;
   lastError: string | null;
+}
+
+export interface DesktopLogsPayload {
+  logFile: string;
+  lines: string[];
+}
+
+export interface DesktopUpdateCheckResult {
+  currentVersion: string;
+  latestVersion: string | null;
+  updateAvailable: boolean;
+  releaseUrl: string;
+  publishedAt?: string;
+  error?: string;
 }
 
 export interface FlowDesktopApi {
@@ -18,6 +35,10 @@ export interface FlowDesktopApi {
   readonly platform: string;
   getDesktopStatus(): Promise<DesktopStatusPayload>;
   setCloseToTray(enabled: boolean): Promise<DesktopStatusPayload>;
+  setLaunchAtLogin(enabled: boolean): Promise<DesktopStatusPayload>;
+  getDaemonLogs(): Promise<DesktopLogsPayload>;
+  openLogFile(): Promise<void>;
+  checkForUpdates(): Promise<DesktopUpdateCheckResult>;
   openOutputsFolder(): Promise<void>;
   openDataFolder(): Promise<void>;
   openExtensionFolder(): Promise<void>;
@@ -33,6 +54,10 @@ const api: FlowDesktopApi = {
   platform: process.platform,
   getDesktopStatus: () => ipcRenderer.invoke('flow:get-status'),
   setCloseToTray: (enabled: boolean) => ipcRenderer.invoke('flow:set-close-to-tray', Boolean(enabled)),
+  setLaunchAtLogin: (enabled: boolean) => ipcRenderer.invoke('flow:set-launch-at-login', Boolean(enabled)),
+  getDaemonLogs: () => ipcRenderer.invoke('flow:get-logs'),
+  openLogFile: () => ipcRenderer.invoke('flow:open-log-file'),
+  checkForUpdates: () => ipcRenderer.invoke('flow:check-updates'),
   openOutputsFolder: () => ipcRenderer.invoke('flow:open-outputs-folder'),
   openDataFolder: () => ipcRenderer.invoke('flow:open-data-folder'),
   openExtensionFolder: () => ipcRenderer.invoke('flow:open-extension-folder'),

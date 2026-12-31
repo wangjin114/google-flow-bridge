@@ -1,14 +1,15 @@
 {
   "manifest_version": 3,
   "name": "Google Flow Bridge",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Direct control deck and page bridge for the local Google Flow Bridge daemon and MCP server.",
   "permissions": ["storage", "activeTab", "alarms", "sidePanel"],
   "host_permissions": [
     "http://127.0.0.1/*",
     "http://localhost/*",
     "https://labs.google/*",
-    "https://flow.google/*"
+    "https://flow.google/*",
+    "https://flow.google.com/*"
   ],
   "icons": {
     "16": "icons/icon16.png",
@@ -34,7 +35,8 @@
     {
       "matches": [
         "https://labs.google/fx/tools/flow*",
-        "https://flow.google/*"
+        "https://flow.google/*",
+        "https://flow.google.com/*"
       ],
       "js": ["flow-url.js", "content-flow.js"],
       "run_at": "document_idle"

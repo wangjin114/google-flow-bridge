@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, realpath, rm } from 'node:fs/promises';
 import path from 'node:path';
 import {
   CreateTaskInputSchema, type ProfileRecord, type SseEvent, type SseEventType, type TaskRecord,
@@ -79,6 +79,49 @@ export class TaskManager {
     const canceled = this.update(id, { status: 'canceled', actionRequired: undefined }, 'Canceled by user', 'task.canceled');
     this.schedule(task.profileId);
     return canceled;
+  }
+  retryTask(id: string) {
+    const task = this.store.task(id);
+    if (['queued', 'running', 'downloading', 'needs_user_action'].includes(task.status))
+      throw new InputError('Wait for or cancel the active task before retrying', 409);
+    return this.enqueueTask({
+      profileId: task.profileId,
+      workflow: task.workflow,
+      prompt: task.prompt,
+      inputs: { ...task.inputs, projectUrl: task.inputs.projectUrl ?? task.projectUrl },
+      options: task.options,
+    });
+  }
+  private async safeRemoveInside(rootDir: string, targetPath: string, recursive = false) {
+    const rootReal = await realpath(rootDir).catch(() => '');
+    const targetReal = await realpath(targetPath).catch(() => '');
+    if (!rootReal || !targetReal) return;
+    const actualCmp = process.platform === 'win32' ? targetReal.toLowerCase() : targetReal;
+    const rootCmp = process.platform === 'win32' ? (rootReal + path.sep).toLowerCase() : (rootReal + path.sep);
+    if (!actualCmp.startsWith(rootCmp)) return;
+    await rm(targetReal, { recursive, force: true }).catch(() => {});
+  }
+  async deleteTask(id: string) {
+    const deleted = this.store.deleteTask(id);
+    if (/^[\w-]+$/.test(deleted.id)) {
+      await this.safeRemoveInside(this.store.config.outputsDir, path.join(this.store.config.outputsDir, deleted.id), true);
+    }
+    this.bus.publish('task.deleted', { taskId: deleted.id, profileId: deleted.profileId });
+    return { ok: true, id: deleted.id };
+  }
+  async deleteAsset(id: string) {
+    const deleted = this.store.deleteAsset(id);
+    await this.safeRemoveInside(this.store.config.outputsDir, deleted.filePath);
+    await this.safeRemoveInside(this.store.config.outputsDir, deleted.metadataPath);
+    this.bus.publish('asset.deleted', { assetId: deleted.id, taskId: deleted.taskId });
+    return { ok: true, id: deleted.id };
+  }
+  deleteProfile(id: string) {
+    if (this.stopping) throw new InputError('Daemon is stopping', 503);
+    if (this.locks.has(id)) throw new InputError('Profile is busy', 409);
+    const deleted = this.store.deleteProfile(id);
+    this.bus.publish('profile.deleted', { profileId: deleted.id });
+    return { ok: true, id: deleted.id };
   }
 
   recordProfile(profile: ProfileRecord) {

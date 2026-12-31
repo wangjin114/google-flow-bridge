@@ -16,6 +16,7 @@ import { atomicWrite, checkImage, maxUpload } from './media-capture.js';
 import type { TaskManager } from './task-manager.js';
 
 const limit = z.coerce.number().int().min(1).max(1000).optional();
+const offset = z.coerce.number().int().min(0).max(100000).optional();
 const localOrigin = /^(?:http:\/\/(?:127\.0\.0\.1|localhost)(?::\d{1,5})?|chrome-extension:\/\/[a-z0-9_-]+)$/i;
 
 function authorized(value: string | undefined, token: string) {
@@ -215,6 +216,7 @@ export function createApp(manager: TaskManager, token: string, onStop?: () => vo
     const id = c.req.param('id');
     return c.json({ profile: await manager.controlProfile(id, () => driver.stopProfile(id)) });
   });
+  api.delete('/profiles/:id', c => c.json(manager.deleteProfile(c.req.param('id'))));
 
   api.post('/uploads', async c => {
     const { fileName, mimeType, data } = await parseUpload(c);
@@ -234,15 +236,25 @@ export function createApp(manager: TaskManager, token: string, onStop?: () => vo
     z.string().min(1).max(256).optional().parse(c.req.header('Idempotency-Key'))) }, 202));
   api.get('/tasks', c => c.json({ tasks: store.listTasks({
     status: TaskStatusSchema.optional().parse(c.req.query('status')),
-    profileId: c.req.query('profileId'), limit: limit.parse(c.req.query('limit')),
+    profileId: c.req.query('profileId'),
+    q: c.req.query('q'),
+    limit: limit.parse(c.req.query('limit')),
+    offset: offset.parse(c.req.query('offset')),
   }) }));
   api.get('/tasks/:id', c => c.json({ task: store.task(c.req.param('id')) }));
   api.post('/tasks/:id/resume', c => c.json({ task: manager.resumeTask(c.req.param('id')) }));
   api.post('/tasks/:id/cancel', c => c.json({ task: manager.cancelTask(c.req.param('id')) }));
+  api.post('/tasks/:id/retry', c => c.json({ task: manager.retryTask(c.req.param('id')) }, 202));
+  api.delete('/tasks/:id', async c => c.json(await manager.deleteTask(c.req.param('id'))));
   api.get('/assets', c => c.json({ assets: store.listAssets({
     kind: z.enum(['video', 'image']).optional().parse(c.req.query('kind')),
-    taskId: c.req.query('taskId'), limit: limit.parse(c.req.query('limit')),
+    taskId: c.req.query('taskId'),
+    q: c.req.query('q'),
+    limit: limit.parse(c.req.query('limit')),
+    offset: offset.parse(c.req.query('offset')),
   }) }));
+  api.get('/assets/:id', c => c.json({ asset: store.asset(c.req.param('id')) }));
+  api.delete('/assets/:id', async c => c.json(await manager.deleteAsset(c.req.param('id'))));
   api.get('/assets/:id/file', c => {
     const asset = store.asset(c.req.param('id'));
     return streamFile(c, config.outputsDir, asset.filePath, asset.mimeType);

@@ -1,6 +1,8 @@
 import { once } from 'node:events';
 import { mkdirSync, realpathSync, rmSync } from 'node:fs';
-import { createServer } from 'node:net';
+import { createConnection, createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createAdaptorServer } from '@hono/node-server';
 import { atomicJson, loadToken, resolveConfig } from './config.js';
@@ -10,17 +12,54 @@ import { createApp } from './server.js';
 import { Store } from './store.js';
 import { TaskManager } from './task-manager.js';
 
+export function mutexAddress(dataDir: string, platform: NodeJS.Platform = process.platform) {
+  const hash = digest(platform === 'win32' ? dataDir.toLowerCase() : dataDir);
+  if (platform === 'win32') return '\\\\.\\pipe\\flow-bridge-' + hash;
+  if (platform === 'linux') return '\0flow-bridge-' + hash;
+  return path.join(tmpdir(), 'flow-bridge-' + hash.slice(0, 32) + '.sock');
+}
+
+async function socketInUse(address: string): Promise<boolean> {
+  return new Promise(resolve => {
+    const probe = createConnection(address);
+    probe.once('connect', () => { probe.destroy(); resolve(true); });
+    probe.once('error', (err: NodeJS.ErrnoException) => {
+      probe.destroy();
+      resolve(err.code !== 'ECONNREFUSED' && err.code !== 'ENOENT');
+    });
+  });
+}
+
 // An OS-released lock guards recovery even if two clients choose different HTTP ports.
 // The JSON file is discovery metadata only. Never signal an untrusted or recycled PID.
 async function acquire(dataDir: string) {
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   const dir = realpathSync.native(dataDir);
-  const name = 'flow-bridge-' + digest(process.platform === 'win32' ? dir.toLowerCase() : dir);
-  const mutex = createServer(socket => socket.destroy());
-  const address = process.platform === 'win32' ? '\\\\.\\pipe\\' + name : '\0' + name;
-  mutex.listen(address);
-  await once(mutex, 'listening');
-  return mutex;
+  const address = mutexAddress(dir);
+  const isFileSocket = process.platform !== 'win32' && process.platform !== 'linux';
+  const listenOnce = async () => {
+    const server = createServer(socket => socket.destroy());
+    server.listen(address);
+    await once(server, 'listening');
+    return server;
+  };
+  let mutex: ReturnType<typeof createServer>;
+  try {
+    mutex = await listenOnce();
+  } catch (err) {
+    if (isFileSocket && (err as NodeJS.ErrnoException)?.code === 'EADDRINUSE' && !(await socketInUse(address))) {
+      rmSync(address, { force: true });
+      mutex = await listenOnce();
+    } else {
+      throw err;
+    }
+  }
+  return {
+    close() {
+      mutex.close();
+      if (isFileSocket) rmSync(address, { force: true });
+    },
+  };
 }
 
 export async function startDaemon(config = resolveConfig()) {

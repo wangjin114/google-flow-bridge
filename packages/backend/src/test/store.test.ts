@@ -62,3 +62,21 @@ test('restart fails orphaned work and preserves queued and paused work', t => {
   assert.equal(reopened.listTasks({ status: 'queued' }).length, 1);
   assert.equal(reopened.listTasks({ status: 'needs_user_action' }).length, 1);
 });
+
+test('profile deletion, search pagination and event log pruning', t => {
+  const config = tempConfig();
+  const store = new Store(config);
+  t.after(() => { store.close(); cleanup(config); });
+  assert.throws(() => store.deleteProfile('default'));
+  store.createProfile({ id: 'temp', label: 'Temp' });
+  store.createTask({ ...input, profileId: 'temp', prompt: 'golden canyon drone shot' });
+  assert.equal(store.listTasks({ q: 'CANYON' }).length, 1);
+  assert.throws(() => store.deleteProfile('temp'));
+  const t1 = store.listTasks({ profileId: 'temp' })[0];
+  store.saveTask({ ...t1, status: 'canceled' });
+  assert.equal(store.deleteProfile('temp').id, 'temp');
+  assert.throws(() => store.profile('temp'));
+  for (let i = 0; i < 12; i++) store.event('daemon.ready', { n: i });
+  store.pruneEvents(5);
+  assert.equal(store.eventsAfter(0).length, 5);
+});

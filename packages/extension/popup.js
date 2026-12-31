@@ -18,6 +18,7 @@ const els = {
   taskForm: document.getElementById('taskForm'),
   workflowSelect: document.getElementById('workflowSelect'),
   ratioSelect: document.getElementById('ratioSelect'),
+  modelSelect: document.getElementById('modelSelect'),
   promptInput: document.getElementById('promptInput'),
   useProjectRow: document.getElementById('useProjectRow'),
   useCurrentProject: document.getElementById('useCurrentProject'),
@@ -26,6 +27,37 @@ const els = {
   refreshTasksBtn: document.getElementById('refreshTasksBtn'),
   tasksList: document.getElementById('tasksList'),
 };
+
+const MODEL_CATALOG = {
+  video: [
+    ['auto', 'Auto (Flow default)'],
+    ['omni_1_2_flash', 'Omni 1.2 Flash'],
+    ['veo_3_1_lite', 'Veo 3.1 - Lite'],
+    ['veo_3_1_fast', 'Veo 3.1 Fast'],
+    ['veo_3_1_quality', 'Veo 3.1 Quality'],
+  ],
+  image: [
+    ['auto', 'Auto (Flow default)'],
+    ['nano_banana_3', 'Nano Banana 3'],
+    ['nano_banana_2_1', 'Nano Banana 2.1'],
+    ['nano_banana_2_lite', 'Nano Banana 2 Lite'],
+    ['imagen_4', 'Imagen 4'],
+  ],
+};
+
+function syncModelOptions() {
+  if (!els.modelSelect) return;
+  const list = els.workflowSelect.value === 'create_image' ? MODEL_CATALOG.image : MODEL_CATALOG.video;
+  const current = els.modelSelect.value;
+  els.modelSelect.innerHTML = '';
+  for (const [value, label] of list) {
+    const opt = document.createElement('option');
+    opt.value = value;
+    opt.textContent = label;
+    els.modelSelect.appendChild(opt);
+  }
+  els.modelSelect.value = list.some(([value]) => value === current) ? current : 'auto';
+}
 
 function showMessage(text, isError = false) {
   els.formMessage.textContent = text;
@@ -106,7 +138,7 @@ async function refreshHealth() {
     const profileDesc = def ? `${def.state}${def.loggedIn ? ', signed in' : ''}` : 'idle';
     els.daemonStateText.textContent = `Daemon ready (${profileDesc})`;
   } catch {
-    els.daemonStateText.textContent = 'Daemon offline. Run npm run daemon locally.';
+    els.daemonStateText.textContent = 'Daemon offline. Open Flow Studio or run npm run daemon.';
   }
 }
 
@@ -294,6 +326,8 @@ els.refreshTasksBtn.addEventListener('click', () => {
   refreshTasks();
 });
 
+els.workflowSelect.addEventListener('change', syncModelOptions);
+
 els.taskForm.addEventListener('submit', async (event) => {
   event.preventDefault();
   if (!state.token) {
@@ -323,7 +357,7 @@ els.taskForm.addEventListener('submit', async (event) => {
       inputs,
       options: {
         aspectRatio: els.ratioSelect.value,
-        model: 'auto',
+        model: els.modelSelect?.value || 'auto',
         outputCount: 1,
         autoDownload: true,
       },
@@ -349,6 +383,7 @@ window.addEventListener('unload', () => {
 });
 
 (async () => {
+  syncModelOptions();
   await loadConfig();
   await Promise.all([refreshHealth(), inspectActiveTab()]);
   await refreshTasks();

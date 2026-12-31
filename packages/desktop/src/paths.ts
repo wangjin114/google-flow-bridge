@@ -15,6 +15,7 @@ export interface DesktopPaths {
   webDistDir: string;
   extensionDir: string;
   iconsDir: string;
+  cliBinPath: string | null;
 }
 
 export function samePath(a: string, b: string): boolean {
@@ -54,6 +55,7 @@ export function resolveDesktopPaths(isPackaged: boolean, env: NodeJS.ProcessEnv 
   let webDistDir: string;
   let extensionDir: string;
   let iconsDir: string;
+  let cliBinPath: string | null = null;
 
   if (isPackaged) {
     const res = process.resourcesPath;
@@ -61,12 +63,15 @@ export function resolveDesktopPaths(isPackaged: boolean, env: NodeJS.ProcessEnv 
     webDistDir = path.join(res, 'web');
     extensionDir = path.join(res, 'extension');
     iconsDir = path.join(res, 'icons');
+    const candidateCli = path.join(res, 'bin', process.platform === 'win32' ? 'gflow.cmd' : 'gflow');
+    if (existsSync(candidateCli)) cliBinPath = candidateCli;
   } else {
     const desktopRoot = path.resolve(__dirname, '..');
     const repoRoot = path.resolve(desktopRoot, '../..');
     const stagedDaemon = path.join(desktopRoot, 'stage', 'backend', 'daemon.js');
     const stagedWeb = path.join(desktopRoot, 'stage', 'web');
     const stagedExt = path.join(desktopRoot, 'stage', 'extension');
+    const stagedCli = path.join(desktopRoot, 'stage', 'bin', process.platform === 'win32' ? 'gflow.cmd' : 'gflow');
 
     daemonEntry = existsSync(stagedDaemon)
       ? stagedDaemon
@@ -78,6 +83,7 @@ export function resolveDesktopPaths(isPackaged: boolean, env: NodeJS.ProcessEnv 
       ? stagedExt
       : path.join(repoRoot, 'packages', 'extension');
     iconsDir = path.join(desktopRoot, 'assets', 'icons');
+    if (existsSync(stagedCli)) cliBinPath = stagedCli;
   }
 
   return {
@@ -93,5 +99,6 @@ export function resolveDesktopPaths(isPackaged: boolean, env: NodeJS.ProcessEnv 
     webDistDir,
     extensionDir,
     iconsDir,
+    cliBinPath,
   };
 }

@@ -6,9 +6,19 @@ import { existsSync } from 'node:fs';
 import { createServer, type AddressInfo } from 'node:net';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { startDaemon } from '../daemon.js';
+import { mutexAddress, startDaemon } from '../daemon.js';
+import { browserCandidates } from '../browser.js';
 import { DaemonClient } from '../client.js';
 import { tempConfig, cleanup } from './helpers.js';
+
+test('cross-platform mutex addresses and browser discovery candidates', () => {
+  assert.ok(mutexAddress('C:\\Users\\demo\\.flow', 'win32').startsWith('\\\\.\\pipe\\flow-bridge-'));
+  assert.ok(mutexAddress('/home/demo/.flow', 'linux').startsWith('\0flow-bridge-'));
+  const macSocket = mutexAddress('/Users/demo/.flow', 'darwin');
+  assert.ok(macSocket.endsWith('.sock') && macSocket.length < 104);
+  assert.ok(browserCandidates('chrome', 'darwin').some(p => p.includes('Google Chrome.app')));
+  assert.ok(browserCandidates('edge', 'linux').some(p => p.includes('/usr/bin/microsoft-edge')));
+});
 
 test('exclusive data directory even on different ports and lock release', async () => {
   const config = tempConfig();

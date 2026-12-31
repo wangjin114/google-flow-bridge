@@ -114,6 +114,13 @@ export class FlowApiClient {
     });
   }
 
+  deleteProfile(profileId: string): Promise<{ ok: boolean; id: string }> {
+    return this.request<{ ok: boolean; id: string }>(
+      `/api/v1/profiles/${encodeURIComponent(profileId)}`,
+      { method: 'DELETE' }
+    );
+  }
+
   launchProfile(
     profileId: string,
     input: LaunchProfileInput = {}
@@ -156,11 +163,19 @@ export class FlowApiClient {
     });
   }
 
-  listTasks(params?: { status?: string; profileId?: string; limit?: number }): Promise<{ tasks: TaskRecord[] }> {
+  listTasks(params?: {
+    status?: string;
+    profileId?: string;
+    q?: string;
+    limit?: number;
+    offset?: number;
+  }): Promise<{ tasks: TaskRecord[] }> {
     const qs = new URLSearchParams();
     if (params?.status) qs.set('status', params.status);
     if (params?.profileId) qs.set('profileId', params.profileId);
+    if (params?.q) qs.set('q', params.q);
     if (params?.limit) qs.set('limit', String(params.limit));
+    if (params?.offset) qs.set('offset', String(params.offset));
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
     return this.request<{ tasks: TaskRecord[] }>(`/api/v1/tasks${suffix}`);
   }
@@ -181,13 +196,45 @@ export class FlowApiClient {
     });
   }
 
-  listAssets(params?: { kind?: 'video' | 'image'; taskId?: string; limit?: number }): Promise<{ assets: MediaAsset[] }> {
+  retryTask(taskId: string): Promise<{ task: TaskRecord }> {
+    return this.request<{ task: TaskRecord }>(`/api/v1/tasks/${encodeURIComponent(taskId)}/retry`, {
+      method: 'POST',
+    });
+  }
+
+  deleteTask(taskId: string): Promise<{ ok: boolean; id: string }> {
+    return this.request<{ ok: boolean; id: string }>(
+      `/api/v1/tasks/${encodeURIComponent(taskId)}`,
+      { method: 'DELETE' }
+    );
+  }
+
+  listAssets(params?: {
+    kind?: 'video' | 'image';
+    taskId?: string;
+    q?: string;
+    limit?: number;
+    offset?: number;
+  }): Promise<{ assets: MediaAsset[] }> {
     const qs = new URLSearchParams();
     if (params?.kind) qs.set('kind', params.kind);
     if (params?.taskId) qs.set('taskId', params.taskId);
+    if (params?.q) qs.set('q', params.q);
     if (params?.limit) qs.set('limit', String(params.limit));
+    if (params?.offset) qs.set('offset', String(params.offset));
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
     return this.request<{ assets: MediaAsset[] }>(`/api/v1/assets${suffix}`);
+  }
+
+  getAsset(assetId: string): Promise<{ asset: MediaAsset }> {
+    return this.request<{ asset: MediaAsset }>(`/api/v1/assets/${encodeURIComponent(assetId)}`);
+  }
+
+  deleteAsset(assetId: string): Promise<{ ok: boolean; id: string }> {
+    return this.request<{ ok: boolean; id: string }>(
+      `/api/v1/assets/${encodeURIComponent(assetId)}`,
+      { method: 'DELETE' }
+    );
   }
 
   probeDom(profileId: string, selectorKey?: string): Promise<DomProbeResult> {
@@ -236,12 +283,15 @@ export class FlowApiClient {
     const eventTypes = [
       'daemon.ready',
       'profile.updated',
+      'profile.deleted',
       'task.created',
       'task.updated',
       'task.needs_user_action',
       'task.completed',
       'task.failed',
       'task.canceled',
+      'task.deleted',
+      'asset.deleted',
       'selector.degraded',
       'extension.heartbeat',
     ] as const;

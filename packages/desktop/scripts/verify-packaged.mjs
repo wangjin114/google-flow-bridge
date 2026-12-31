@@ -86,11 +86,14 @@ try {
     assert.equal(probe.hasBrand, true, 'Studio React UI must mount');
     assert.equal(probe.brandText, 'Flow Studio', 'desktop header must display Flow Studio');
     assert.equal(probe.hasOutputsBtn, true, 'desktop outputs folder button must render');
+    assert.equal(probe.hasProfilesBtn, true, 'desktop profiles manager button must render');
     assert.equal(probe.title, 'Flow Studio');
     assert.equal(probe.statusText, 'Browser stopped');
     assert.deepEqual(probe.consoleErrors, [], 'desktop renderer must have zero console errors');
     assert.equal(probe.status.daemonOwner, 'managed');
     assert.equal(probe.status.daemonReady, true);
+    assert.equal(probe.status.appVersion, '0.2.0');
+    assert.ok(typeof probe.status.cliBinPath === 'string' && probe.status.cliBinPath.endsWith('gflow.cmd'));
     assert.equal(existsSync(path.join(managedDir, 'daemon.lock.json')), false, 'managed daemon must stop cleanly on exit');
     console.log('PASS [1/3] Isolated managed mode verified:', JSON.stringify(probe));
   } finally {

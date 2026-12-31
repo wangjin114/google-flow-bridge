@@ -24,7 +24,7 @@ const result = spawnSync(builderBin, args, {
   shell: process.platform === 'win32',
   env: {
     ...process.env,
-    ...(process.env.ELECTRON_BUILDER_BINARIES_MIRROR
+    ...(process.env.ELECTRON_BUILDER_BINARIES_MIRROR || process.env.CI
       ? {}
       : { ELECTRON_BUILDER_BINARIES_MIRROR: 'https://npmmirror.com/mirrors/electron-builder-binaries/' }),
   },

@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { DomProbeResult, SelectorOverrides } from '@flow-studio/protocol';
-import { Camera, RefreshCw, RotateCcw, Save } from 'lucide-react';
+import { Camera, Download, RefreshCw, RotateCcw, Save, Upload } from 'lucide-react';
 import type { FlowApiClient } from '../api.ts';
 
 interface InspectorTabProps {
@@ -15,6 +15,7 @@ export function InspectorTab({ api, profileId }: InspectorTabProps) {
   const [loadingProbe, setLoadingProbe] = useState(false);
   const [savingOverrides, setSavingOverrides] = useState(false);
   const [message, setMessage] = useState<{ kind: 'info' | 'error'; text: string } | null>(null);
+  const importInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     void loadSelectors();
@@ -75,6 +76,37 @@ export function InspectorTab({ api, profileId }: InspectorTabProps) {
       setMessage({ kind: 'error', text: err instanceof Error ? err.message : String(err) });
     } finally {
       setSavingOverrides(false);
+    }
+  }
+
+  function handleExportOverrides() {
+    try {
+      const parsed = JSON.parse(overridesText);
+      const formatted = JSON.stringify(parsed, null, 2);
+      const blob = new Blob([formatted], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = 'flow-selector-overrides.json';
+      anchor.click();
+      URL.revokeObjectURL(url);
+      setMessage({ kind: 'info', text: 'Exported selector overrides JSON.' });
+    } catch (err) {
+      setMessage({ kind: 'error', text: err instanceof Error ? err.message : 'Invalid JSON in editor.' });
+    }
+  }
+
+  async function handleImportOverrides(file: File) {
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('Expected a JSON object mapping selector keys to strategy arrays.');
+      }
+      setOverridesText(JSON.stringify(parsed, null, 2));
+      setMessage({ kind: 'info', text: `Loaded ${file.name}. Click Save overrides to apply.` });
+    } catch (err) {
+      setMessage({ kind: 'error', text: err instanceof Error ? err.message : String(err) });
     }
   }
 
@@ -202,7 +234,7 @@ export function InspectorTab({ api, profileId }: InspectorTabProps) {
               <div>
                 <h2>Selector overrides JSON</h2>
                 <p className="meta-text">
-                  Hot-patch any selector chain without restarting or rebuilding the daemon.
+                  Hot-patch, export, or import selector chains without restarting or rebuilding the app.
                 </p>
               </div>
             </div>
@@ -245,6 +277,25 @@ export function InspectorTab({ api, profileId }: InspectorTabProps) {
                 <RotateCcw size={15} />
                 Reset defaults
               </button>
+              <button type="button" className="btn" onClick={() => importInputRef.current?.click()}>
+                <Upload size={15} />
+                Import JSON
+              </button>
+              <button type="button" className="btn" onClick={handleExportOverrides}>
+                <Download size={15} />
+                Export JSON
+              </button>
+              <input
+                ref={importInputRef}
+                type="file"
+                accept=".json,application/json"
+                hidden
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) void handleImportOverrides(file);
+                  e.target.value = '';
+                }}
+              />
             </div>
           </div>
         </section>

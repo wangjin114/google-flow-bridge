@@ -1,6 +1,7 @@
 /// <reference lib="dom" />
 import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync } from 'node:fs';
+import { homedir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium, type Browser, type Locator, type Page } from 'playwright-core';
@@ -11,18 +12,45 @@ import {
 import { checkCdpPort, flowUrl, InputError } from './config.js';
 import type { Store } from './store.js';
 
+export function browserCandidates(brand: BrowserBrand, platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env): string[] {
+  const choices = brand === 'auto' ? (['edge', 'chrome'] as const) : ([brand] as const);
+  const candidates: string[] = [];
+  if (platform === 'win32') {
+    const roots = [env.ProgramFiles, env['ProgramFiles(x86)'], env.LOCALAPPDATA].filter((v): v is string => Boolean(v));
+    for (const choice of choices) {
+      const exe = choice === 'edge' ? 'Microsoft/Edge/Application/msedge.exe' : 'Google/Chrome/Application/chrome.exe';
+      for (const root of roots) candidates.push(path.join(root, exe));
+    }
+    return candidates;
+  }
+  if (platform === 'darwin') {
+    const homeApps = path.join(homedir(), 'Applications');
+    for (const choice of choices) {
+      const rel = choice === 'edge'
+        ? 'Microsoft Edge.app/Contents/MacOS/Microsoft Edge'
+        : 'Google Chrome.app/Contents/MacOS/Google Chrome';
+      candidates.push(path.join('/Applications', rel), path.join(homeApps, rel));
+    }
+    return candidates;
+  }
+  for (const choice of choices) {
+    if (choice === 'edge') {
+      candidates.push('/usr/bin/microsoft-edge', '/usr/bin/microsoft-edge-stable', '/usr/bin/microsoft-edge-beta');
+    } else {
+      candidates.push('/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/usr/bin/chromium', '/usr/bin/chromium-browser', '/snap/bin/chromium');
+    }
+  }
+  return candidates;
+}
+
 export function discoverBrowser(brand: BrowserBrand) {
   if (process.env.FLOW_BROWSER_PATH) {
     const override = path.resolve(process.env.FLOW_BROWSER_PATH);
     if (!existsSync(override)) throw new InputError('FLOW_BROWSER_PATH does not exist', 503);
     return override;
   }
-  const roots = [process.env.ProgramFiles, process.env['ProgramFiles(x86)'], process.env.LOCALAPPDATA];
-  for (const choice of brand === 'auto' ? ['edge', 'chrome'] : [brand]) {
-    const exe = choice === 'edge' ? 'Microsoft/Edge/Application/msedge.exe' : 'Google/Chrome/Application/chrome.exe';
-    for (const root of roots) {
-      if (root && existsSync(path.join(root, exe))) return path.join(root, exe);
-    }
+  for (const candidate of browserCandidates(brand)) {
+    if (existsSync(candidate)) return candidate;
   }
   throw new InputError('Set FLOW_BROWSER_PATH to the Edge or Chrome executable', 503);
 }

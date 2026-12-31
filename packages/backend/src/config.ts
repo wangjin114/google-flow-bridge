@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { DEFAULT_CDP_PORT, DEFAULT_DAEMON_PORT } from '@flow-studio/protocol';
 
-export const version = '0.1.0';
+export const version = '0.2.0';
 
 export class InputError extends Error {
   constructor(message: string, readonly status: 400 | 404 | 409 | 413 | 503 = 400) {

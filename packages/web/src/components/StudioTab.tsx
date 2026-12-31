@@ -1,13 +1,27 @@
-import { useRef, useState } from 'react';
-import type {
-  AspectRatio,
-  FlowModel,
-  MediaAsset,
-  TaskRecord,
-  UploadRecord,
-  WorkflowType,
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  IMAGE_FLOW_MODELS,
+  VIDEO_FLOW_MODELS,
+  type AspectRatio,
+  type FlowModel,
+  type MediaAsset,
+  type TaskRecord,
+  type UploadRecord,
+  type WorkflowType,
 } from '@flow-studio/protocol';
-import { Download, Film, FolderOpen, ImagePlus, Play, RotateCcw, Square, Trash2, Upload } from 'lucide-react';
+import {
+  CopyPlus,
+  Download,
+  Film,
+  FolderOpen,
+  ImagePlus,
+  Play,
+  RefreshCw,
+  RotateCcw,
+  Square,
+  Trash2,
+  Upload,
+} from 'lucide-react';
 import type { FlowApiClient } from '../api.ts';
 import { getDesktopBridge } from '../desktop.ts';
 
@@ -17,6 +31,16 @@ interface FrameRef {
   previewUrl: string;
 }
 
+export interface ComposerSeed {
+  seq: number;
+  workflow: WorkflowType;
+  prompt: string;
+  model: FlowModel;
+  aspectRatio: AspectRatio;
+  outputCount: number;
+  projectUrl: string;
+}
+
 interface StudioTabProps {
   api: FlowApiClient;
   profileId: string;
@@ -24,7 +48,10 @@ interface StudioTabProps {
   selectedTaskId: string | null;
   onSelectTask: (id: string) => void;
   onTaskCreated: (task: TaskRecord) => void;
+  onTaskDeleted: (id: string) => void;
   onTasksRefresh: () => Promise<void>;
+  hasMoreTasks: boolean;
+  onLoadMoreTasks: () => void;
   startFrame: FrameRef | null;
   endFrame: FrameRef | null;
   ingredients: FrameRef[];
@@ -33,6 +60,9 @@ interface StudioTabProps {
   onSetIngredients: (items: FrameRef[]) => void;
   workflow: WorkflowType;
   onWorkflowChange: (wf: WorkflowType) => void;
+  onUseAsStartFrame: (asset: MediaAsset) => void;
+  onAddAsIngredient: (asset: MediaAsset) => void;
+  composerSeed: ComposerSeed | null;
 }
 
 const WORKFLOW_OPTIONS: Array<{ value: WorkflowType; label: string }> = [
@@ -42,22 +72,22 @@ const WORKFLOW_OPTIONS: Array<{ value: WorkflowType; label: string }> = [
   { value: 'create_image', label: 'Create image' },
 ];
 
-const MODEL_OPTIONS: Array<{ value: FlowModel; label: string }> = [
-  { value: 'auto', label: 'Auto (Flow default)' },
-  { value: 'omni_1_2_flash', label: 'Omni 1.2 Flash (Video)' },
-  { value: 'veo_3_1_lite', label: 'Veo 3.1 - Lite (Video)' },
-  { value: 'nano_banana_3', label: 'Nano Banana 3 (Image)' },
-  { value: 'nano_banana_2_1', label: 'Nano Banana 2.1 (Image)' },
-  { value: 'nano_banana_2_lite', label: 'Nano Banana 2 Lite (Image)' },
-  { value: 'veo_3_1_fast', label: 'Veo 3.1 Fast' },
-  { value: 'veo_3_1_quality', label: 'Veo 3.1 Quality' },
-  { value: 'veo_3_fast', label: 'Veo 3 Fast' },
-  { value: 'veo_3_quality', label: 'Veo 3 Quality' },
-  { value: 'veo_2_fast', label: 'Veo 2 Fast' },
-  { value: 'veo_2_quality', label: 'Veo 2 Quality' },
-  { value: 'imagen_4', label: 'Imagen 4' },
-  { value: 'nano_banana', label: 'Nano Banana' },
-];
+const MODEL_LABELS: Record<FlowModel, string> = {
+  auto: 'Auto (Flow default)',
+  omni_1_2_flash: 'Omni 1.2 Flash',
+  veo_3_1_lite: 'Veo 3.1 - Lite',
+  nano_banana_3: 'Nano Banana 3',
+  nano_banana_2_1: 'Nano Banana 2.1',
+  nano_banana_2_lite: 'Nano Banana 2 Lite',
+  veo_3_1_fast: 'Veo 3.1 Fast',
+  veo_3_1_quality: 'Veo 3.1 Quality',
+  veo_3_fast: 'Veo 3 Fast',
+  veo_3_quality: 'Veo 3 Quality',
+  veo_2_fast: 'Veo 2 Fast',
+  veo_2_quality: 'Veo 2 Quality',
+  imagen_4: 'Imagen 4',
+  nano_banana: 'Nano Banana',
+};
 
 const RATIOS: AspectRatio[] = ['16:9', '9:16', '1:1'];
 
@@ -80,7 +110,10 @@ export function StudioTab({
   selectedTaskId,
   onSelectTask,
   onTaskCreated,
+  onTaskDeleted,
   onTasksRefresh,
+  hasMoreTasks,
+  onLoadMoreTasks,
   startFrame,
   endFrame,
   ingredients,
@@ -89,6 +122,9 @@ export function StudioTab({
   onSetIngredients,
   workflow,
   onWorkflowChange,
+  onUseAsStartFrame,
+  onAddAsIngredient,
+  composerSeed,
 }: StudioTabProps) {
   const [prompt, setPrompt] = useState('');
   const [model, setModel] = useState<FlowModel>('auto');
@@ -97,6 +133,8 @@ export function StudioTab({
   const [projectUrl, setProjectUrl] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [uploadingSlot, setUploadingSlot] = useState<string | null>(null);
+  const [busyTaskAction, setBusyTaskAction] = useState<string | null>(null);
+  const [selectedAssetIndex, setSelectedAssetIndex] = useState(0);
   const [feedback, setFeedback] = useState<{ kind: 'info' | 'error'; text: string } | null>(null);
   const desktop = getDesktopBridge();
 
@@ -104,8 +142,35 @@ export function StudioTab({
   const endInputRef = useRef<HTMLInputElement>(null);
   const ingredientInputRef = useRef<HTMLInputElement>(null);
 
+  const allowedModels = useMemo(
+    () => (workflow === 'create_image' ? IMAGE_FLOW_MODELS : VIDEO_FLOW_MODELS),
+    [workflow]
+  );
+
+  useEffect(() => {
+    if (!allowedModels.includes(model)) {
+      setModel('auto');
+    }
+  }, [allowedModels, model]);
+
+  useEffect(() => {
+    if (!composerSeed) return;
+    setPrompt(composerSeed.prompt);
+    setModel(composerSeed.model);
+    setAspectRatio(composerSeed.aspectRatio);
+    setOutputCount(composerSeed.outputCount);
+    setProjectUrl(composerSeed.projectUrl);
+    setFeedback({ kind: 'info', text: 'Loaded prompt settings into composer.' });
+  }, [composerSeed]);
+
   const selectedTask = tasks.find((t) => t.id === selectedTaskId) ?? tasks[0] ?? null;
-  const previewAsset: MediaAsset | null = selectedTask?.assets?.[0] ?? null;
+  const taskAssets = selectedTask?.assets ?? [];
+  const safeAssetIndex = taskAssets.length > 0 ? Math.min(selectedAssetIndex, taskAssets.length - 1) : 0;
+  const previewAsset: MediaAsset | null = taskAssets[safeAssetIndex] ?? null;
+
+  useEffect(() => {
+    setSelectedAssetIndex(0);
+  }, [selectedTask?.id]);
 
   async function handleFileUpload(file: File, target: 'start' | 'end' | 'ingredient') {
     setUploadingSlot(target);
@@ -134,8 +199,8 @@ export function StudioTab({
     const cleanPrompt = prompt.trim();
     if (!cleanPrompt) return;
 
-    if (workflow === 'frames_to_video' && !startFrame) {
-      setFeedback({ kind: 'error', text: 'Upload or pick a start frame for Frames to video.' });
+    if (workflow === 'frames_to_video' && !startFrame && !endFrame) {
+      setFeedback({ kind: 'error', text: 'Upload or pick at least a start frame or end frame for Frames to video.' });
       return;
     }
     if (workflow === 'ingredients_to_video' && ingredients.length === 0) {
@@ -177,23 +242,77 @@ export function StudioTab({
 
   async function handleResume(taskId: string) {
     setFeedback(null);
+    setBusyTaskAction('resume');
     try {
       await api.resumeTask(taskId);
       await onTasksRefresh();
     } catch (err) {
       setFeedback({ kind: 'error', text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setBusyTaskAction(null);
     }
   }
 
   async function handleCancel(taskId: string) {
     setFeedback(null);
+    setBusyTaskAction('cancel');
     try {
       await api.cancelTask(taskId);
       await onTasksRefresh();
     } catch (err) {
       setFeedback({ kind: 'error', text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setBusyTaskAction(null);
     }
   }
+
+  async function handleRetry(taskId: string) {
+    setFeedback(null);
+    setBusyTaskAction('retry');
+    try {
+      const { task } = await api.retryTask(taskId);
+      onTaskCreated(task);
+      onSelectTask(task.id);
+      setFeedback({ kind: 'info', text: `Retried as task ${task.id}.` });
+    } catch (err) {
+      setFeedback({ kind: 'error', text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setBusyTaskAction(null);
+    }
+  }
+
+  async function handleDelete(task: TaskRecord) {
+    if (!window.confirm('Delete this task record and its downloaded output files?')) {
+      return;
+    }
+    setFeedback(null);
+    setBusyTaskAction('delete');
+    try {
+      await api.deleteTask(task.id);
+      onTaskDeleted(task.id);
+      setFeedback({ kind: 'info', text: 'Task deleted.' });
+    } catch (err) {
+      setFeedback({ kind: 'error', text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setBusyTaskAction(null);
+    }
+  }
+
+  function handleLoadTaskIntoComposer(task: TaskRecord) {
+    onWorkflowChange(task.workflow);
+    setPrompt(task.prompt);
+    const valid = (task.workflow === 'create_image' ? IMAGE_FLOW_MODELS : VIDEO_FLOW_MODELS).includes(
+      task.options.model
+    );
+    setModel(valid ? task.options.model : 'auto');
+    setAspectRatio(task.options.aspectRatio);
+    setOutputCount(task.options.outputCount);
+    setProjectUrl(task.inputs.projectUrl ?? task.projectUrl ?? '');
+    setFeedback({ kind: 'info', text: 'Loaded prompt and parameters into composer.' });
+  }
+
+  const isTerminalTask =
+    selectedTask !== null && ['succeeded', 'failed', 'canceled'].includes(selectedTask.status);
 
   return (
     <div className="studio-grid">
@@ -277,7 +396,7 @@ export function StudioTab({
                 </div>
 
                 <div className="upload-slot">
-                  <span className="field-label">End frame (optional)</span>
+                  <span className="field-label">End frame</span>
                   {endFrame ? (
                     <>
                       <img src={endFrame.previewUrl} alt={endFrame.fileName} className="upload-thumb" />
@@ -367,15 +486,17 @@ export function StudioTab({
 
             <div className="row-2">
               <label className="field">
-                <span className="field-label">Model</span>
+                <span className="field-label">
+                  {workflow === 'create_image' ? 'Image model' : 'Video model'}
+                </span>
                 <select
                   className="select"
                   value={model}
                   onChange={(e) => setModel(e.target.value as FlowModel)}
                 >
-                  {MODEL_OPTIONS.map((opt) => (
-                    <option key={opt.value} value={opt.value}>
-                      {opt.label}
+                  {allowedModels.map((m) => (
+                    <option key={m} value={m}>
+                      {MODEL_LABELS[m]}
                     </option>
                   ))}
                 </select>
@@ -478,6 +599,30 @@ export function StudioTab({
             )}
           </div>
 
+          {taskAssets.length > 1 && (
+            <div className="output-strip" role="tablist" aria-label="Task outputs">
+              {taskAssets.map((asset, index) => (
+                <button
+                  key={asset.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={index === safeAssetIndex}
+                  className={`output-thumb-btn${index === safeAssetIndex ? ' active' : ''}`}
+                  onClick={() => setSelectedAssetIndex(index)}
+                >
+                  {asset.kind === 'video' ? (
+                    <video muted preload="metadata" src={api.withTokenQuery(asset.fileUrl)} />
+                  ) : (
+                    <img src={api.withTokenQuery(asset.fileUrl)} alt={`Output ${index + 1}`} />
+                  )}
+                  <span>
+                    {index + 1} / {taskAssets.length}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+
           {selectedTask && (
             <div className="monitor-meta">
               <div style={{ minWidth: 0, flex: 1 }}>
@@ -485,6 +630,7 @@ export function StudioTab({
                 <p className="meta-text">
                   {selectedTask.workflow.replace(/_/g, ' ')} · {selectedTask.options.aspectRatio ?? '16:9'} ·{' '}
                   {selectedTask.options.model ?? 'auto'} · status {selectedTask.status.replace(/_/g, ' ')}
+                  {taskAssets.length > 1 ? ` · output ${safeAssetIndex + 1} of ${taskAssets.length}` : ''}
                   {previewAsset ? ` · ${formatBytes(previewAsset.bytes)} (${previewAsset.capturedVia})` : ''}
                 </p>
                 {selectedTask.error && (
@@ -504,7 +650,8 @@ export function StudioTab({
                   <button
                     type="button"
                     className="btn btn-primary"
-                    onClick={() => handleResume(selectedTask.id)}
+                    disabled={busyTaskAction !== null}
+                    onClick={() => void handleResume(selectedTask.id)}
                   >
                     <RotateCcw size={15} />
                     Resume task
@@ -517,14 +664,56 @@ export function StudioTab({
                   <button
                     type="button"
                     className="btn btn-danger"
-                    onClick={() => handleCancel(selectedTask.id)}
+                    disabled={busyTaskAction !== null}
+                    onClick={() => void handleCancel(selectedTask.id)}
                   >
                     <Square size={14} />
                     Cancel
                   </button>
                 )}
+                {isTerminalTask && (
+                  <>
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={busyTaskAction !== null}
+                      onClick={() => void handleRetry(selectedTask.id)}
+                    >
+                      <RefreshCw size={14} />
+                      Retry
+                    </button>
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => handleLoadTaskIntoComposer(selectedTask)}
+                    >
+                      <CopyPlus size={14} />
+                      Reuse prompt
+                    </button>
+                  </>
+                )}
                 {previewAsset && (
                   <>
+                    {previewAsset.kind === 'image' && (
+                      <>
+                        <button
+                          type="button"
+                          className="btn"
+                          onClick={() => onUseAsStartFrame(previewAsset)}
+                        >
+                          <Film size={14} />
+                          Start frame
+                        </button>
+                        <button
+                          type="button"
+                          className="btn"
+                          onClick={() => onAddAsIngredient(previewAsset)}
+                        >
+                          <ImagePlus size={14} />
+                          Ingredient
+                        </button>
+                      </>
+                    )}
                     {desktop && (
                       <button
                         type="button"
@@ -551,6 +740,17 @@ export function StudioTab({
                       Download
                     </a>
                   </>
+                )}
+                {isTerminalTask && (
+                  <button
+                    type="button"
+                    className="btn btn-danger"
+                    disabled={busyTaskAction !== null}
+                    onClick={() => void handleDelete(selectedTask)}
+                  >
+                    <Trash2 size={14} />
+                    Delete
+                  </button>
                 )}
               </div>
             </div>
@@ -588,40 +788,52 @@ export function StudioTab({
               <p className="meta-text">No Flow generations recorded yet.</p>
             </div>
           ) : (
-            <div style={{ overflowX: 'auto' }}>
-              <table className="task-table">
-                <thead>
-                  <tr>
-                    <th>Status</th>
-                    <th>Workflow</th>
-                    <th>Prompt</th>
-                    <th>Updated</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {tasks.map((task) => (
-                    <tr
-                      key={task.id}
-                      className={selectedTask?.id === task.id ? 'selected' : ''}
-                      onClick={() => onSelectTask(task.id)}
-                    >
-                      <td>
-                        <span className={`status-text ${task.status}`}>
-                          {task.status.replace(/_/g, ' ')}
-                        </span>
-                      </td>
-                      <td style={{ whiteSpace: 'nowrap' }}>{task.workflow.replace(/_/g, ' ')}</td>
-                      <td className="prompt-cell" title={task.prompt}>
-                        {task.prompt}
-                      </td>
-                      <td style={{ whiteSpace: 'nowrap' }} className="meta-text">
-                        {formatTime(task.updatedAt)}
-                      </td>
+            <>
+              <div style={{ overflowX: 'auto' }}>
+                <table className="task-table">
+                  <thead>
+                    <tr>
+                      <th>Status</th>
+                      <th>Workflow</th>
+                      <th>Prompt</th>
+                      <th>Updated</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody>
+                    {tasks.map((task) => (
+                      <tr
+                        key={task.id}
+                        className={selectedTask?.id === task.id ? 'selected' : ''}
+                        onClick={() => onSelectTask(task.id)}
+                      >
+                        <td>
+                          <span className={`status-text ${task.status}`}>
+                            {task.status.replace(/_/g, ' ')}
+                          </span>
+                        </td>
+                        <td style={{ whiteSpace: 'nowrap' }}>
+                          {task.workflow.replace(/_/g, ' ')}
+                          {task.assets.length > 1 ? ` (${task.assets.length})` : ''}
+                        </td>
+                        <td className="prompt-cell" title={task.prompt}>
+                          {task.prompt}
+                        </td>
+                        <td style={{ whiteSpace: 'nowrap' }} className="meta-text">
+                          {formatTime(task.updatedAt)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              {hasMoreTasks && (
+                <div className="load-more-row">
+                  <button type="button" className="btn" onClick={onLoadMoreTasks}>
+                    Load more tasks
+                  </button>
+                </div>
+              )}
+            </>
           )}
         </section>
       </div>

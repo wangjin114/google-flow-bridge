@@ -5,7 +5,7 @@
     const title = document.title || 'Google Flow';
     const detectedKeys = [];
 
-    if (document.querySelector('textarea, [contenteditable="true"][role="textbox"]')) {
+    if (document.querySelector('textarea, [contenteditable="true"][role="textbox"], div.ProseMirror[contenteditable="true"]')) {
       detectedKeys.push('prompt_input');
     }
     if (document.querySelector('input[type="file"]')) {
@@ -13,6 +13,9 @@
     }
     if (document.querySelector('video')) {
       detectedKeys.push('result_video');
+    }
+    if (document.querySelector('img[src*="storage.googleapis.com"], img[src*="googleusercontent.com"]')) {
+      detectedKeys.push('result_image');
     }
     if (document.querySelector('iframe[src*="recaptcha"]')) {
       detectedKeys.push('verification_challenge');

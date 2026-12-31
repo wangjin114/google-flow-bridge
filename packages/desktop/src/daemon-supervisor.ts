@@ -1,7 +1,9 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { samePath, type DesktopPaths } from './paths';
+
+const MAX_LOG_BYTES = 2 * 1024 * 1024;
 
 export type DaemonOwner = 'none' | 'external' | 'managed';
 
@@ -67,16 +69,38 @@ export class DaemonSupervisor {
     return [...this.recentLogs];
   }
 
+  readLogTail(limit = 120): string[] {
+    if (this.recentLogs.length > 0) {
+      return this.recentLogs.slice(-limit);
+    }
+    try {
+      if (!existsSync(this.paths.logFile)) return [];
+      const content = readFileSync(this.paths.logFile, 'utf8');
+      return content
+        .split(/\r?\n/)
+        .map((line) => line.trimEnd())
+        .filter(Boolean)
+        .slice(-limit);
+    } catch {
+      return [];
+    }
+  }
+
   private recordLog(line: string): void {
     const clean = line.trim();
     if (!clean) return;
     const stamped = `[${new Date().toISOString()}] ${clean}`;
     this.recentLogs.push(stamped);
-    if (this.recentLogs.length > 60) {
-      this.recentLogs.splice(0, this.recentLogs.length - 60);
+    if (this.recentLogs.length > 120) {
+      this.recentLogs.splice(0, this.recentLogs.length - 120);
     }
     try {
       mkdirSync(this.paths.dataDir, { recursive: true, mode: 0o700 });
+      if (existsSync(this.paths.logFile) && statSync(this.paths.logFile).size > MAX_LOG_BYTES) {
+        const rotated = `${this.paths.logFile}.1`;
+        rmSync(rotated, { force: true });
+        renameSync(this.paths.logFile, rotated);
+      }
       appendFileSync(this.paths.logFile, stamped + '\n');
     } catch {
       // Non-fatal logging failure

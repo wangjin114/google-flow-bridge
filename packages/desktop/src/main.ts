@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import {
   app,
@@ -18,10 +18,12 @@ import {
 import { DaemonSupervisor, type DaemonHealth, type DaemonSseEvent } from './daemon-supervisor';
 import { isPathInside, resolveDesktopPaths, type DesktopPaths } from './paths';
 import { loadPrefs, resolveSafeBounds, savePrefs, type DesktopPrefs } from './prefs';
-import type { DesktopStatusPayload } from './preload';
+import type { DesktopStatusPayload, DesktopUpdateCheckResult } from './preload';
 
 const APP_ID = 'com.flowstudio.desktop';
 const APP_TITLE = 'Flow Studio';
+const GITHUB_RELEASES_API = 'https://api.github.com/repos/wangjin114/google-flow-bridge/releases/latest';
+const GITHUB_RELEASES_PAGE = 'https://github.com/wangjin114/google-flow-bridge/releases';
 
 const isSmokeTest = process.argv.includes('--smoke-test');
 const hasCustomDataDir = Boolean(process.env.FLOW_DATA_DIR);
@@ -71,11 +73,94 @@ function buildStatusPayload(): DesktopStatusPayload {
     dataDir: paths.dataDir,
     outputsDir: paths.outputsDir,
     extensionDir: paths.extensionDir,
+    cliBinPath: paths.cliBinPath,
+    logFile: paths.logFile,
     closeToTray: prefs.closeToTray,
+    launchAtLogin: prefs.launchAtLogin,
     appVersion: app.getVersion(),
     activeTasks: health?.activeTasks ?? 0,
     lastError: supervisor.getLastError(),
   };
+}
+
+function parseSemver(raw: string): [number, number, number] | null {
+  const match = /^v?(\d+)\.(\d+)\.(\d+)/.exec(raw.trim());
+  if (!match) return null;
+  return [Number(match[1]), Number(match[2]), Number(match[3])];
+}
+
+function isNewerVersion(latest: string, current: string): boolean {
+  const a = parseSemver(latest);
+  const b = parseSemver(current);
+  if (!a || !b) return false;
+  for (let i = 0; i < 3; i++) {
+    if (a[i] !== b[i]) return a[i] > b[i];
+  }
+  return false;
+}
+
+async function checkForUpdates(): Promise<DesktopUpdateCheckResult> {
+  const currentVersion = app.getVersion();
+  try {
+    const response = await fetch(GITHUB_RELEASES_API, {
+      headers: {
+        Accept: 'application/vnd.github+json',
+        'User-Agent': `Flow-Studio/${currentVersion}`,
+      },
+      signal: AbortSignal.timeout(6000),
+      redirect: 'follow',
+    });
+    if (!response.ok) {
+      return {
+        currentVersion,
+        latestVersion: null,
+        updateAvailable: false,
+        releaseUrl: GITHUB_RELEASES_PAGE,
+        error: `Could not check GitHub Releases (HTTP ${response.status}).`,
+      };
+    }
+    const payload = (await response.json()) as {
+      tag_name?: string;
+      html_url?: string;
+      published_at?: string;
+    };
+    const latestTag = (payload.tag_name || '').replace(/^v/i, '').trim() || null;
+    const releaseUrl =
+      typeof payload.html_url === 'string' && isAllowedExternalUrl(payload.html_url)
+        ? payload.html_url
+        : GITHUB_RELEASES_PAGE;
+    return {
+      currentVersion,
+      latestVersion: latestTag,
+      updateAvailable: Boolean(latestTag && isNewerVersion(latestTag, currentVersion)),
+      releaseUrl,
+      publishedAt: payload.published_at,
+    };
+  } catch (err) {
+    return {
+      currentVersion,
+      latestVersion: null,
+      updateAvailable: false,
+      releaseUrl: GITHUB_RELEASES_PAGE,
+      error: err instanceof Error ? err.message : 'Unable to reach GitHub Releases.',
+    };
+  }
+}
+
+function openServiceLogFile(): void {
+  mkdirSync(paths.dataDir, { recursive: true, mode: 0o700 });
+  if (!existsSync(paths.logFile)) {
+    writeFileSync(paths.logFile, '', { mode: 0o600 });
+  }
+  void shell.openPath(paths.logFile);
+}
+
+function applyLaunchAtLogin(enabled: boolean): void {
+  prefs = { ...prefs, launchAtLogin: enabled };
+  savePrefs(paths.prefsFile, prefs);
+  if (app.isPackaged && !isSmokeTest) {
+    app.setLoginItemSettings({ openAtLogin: enabled });
+  }
 }
 
 function pushDesktopStatus(): void {
@@ -115,6 +200,12 @@ function isAllowedExternalUrl(raw: string): boolean {
 function splashDataUrl(message: string, isError = false): string {
   const escaped = message.replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[ch] || ch);
   const accent = isError ? '#e05252' : '#e2a944';
+  const actionsHtml = isError
+    ? `<div class="actions">
+        <a class="btn primary" href="flow-splash://retry">Retry startup</a>
+        <a class="btn" href="flow-splash://open-logs">Open log file</a>
+      </div>`
+    : '';
   const html = `<!doctype html>
 <html>
 <head>
@@ -127,7 +218,7 @@ function splashDataUrl(message: string, isError = false): string {
     display: flex; align-items: center; justify-content: center;
   }
   .card {
-    text-align: center; max-width: 440px; padding: 32px;
+    text-align: center; max-width: 500px; padding: 32px;
     background: #13161b; border: 1px solid #252b35; border-radius: 12px;
   }
   .ring {
@@ -137,7 +228,14 @@ function splashDataUrl(message: string, isError = false): string {
   }
   @keyframes spin { to { transform: rotate(360deg); } }
   h1 { margin: 0 0 8px; font-size: 18px; font-weight: 600; letter-spacing: -0.02em; }
-  p { margin: 0; font-size: 13px; color: #98a2b3; line-height: 1.5; white-space: pre-wrap; word-break: break-word; }
+  p { margin: 0; font-size: 13px; color: #98a2b3; line-height: 1.5; white-space: pre-wrap; word-break: break-word; text-align: ${isError ? 'left' : 'center'}; }
+  .actions { display: flex; justify-content: center; gap: 10px; margin-top: 20px; }
+  .btn {
+    display: inline-block; padding: 8px 16px; border-radius: 6px;
+    border: 1px solid #343c4a; background: #1a1e25; color: #f1f4f8;
+    text-decoration: none; font-size: 13px; font-weight: 500;
+  }
+  .btn.primary { border-color: transparent; background: #e2a944; color: #101215; font-weight: 600; }
 </style>
 </head>
 <body>
@@ -145,6 +243,7 @@ function splashDataUrl(message: string, isError = false): string {
     <div class="ring"></div>
     <h1>${APP_TITLE}</h1>
     <p>${escaped}</p>
+    ${actionsHtml}
   </div>
 </body>
 </html>`;
@@ -333,6 +432,10 @@ function setupAppMenu(): void {
             }
           },
         },
+        {
+          label: 'Open Service Log',
+          click: () => openServiceLogFile(),
+        },
         { type: 'separator' },
         {
           label: 'Restart Local Service',
@@ -382,6 +485,40 @@ function setupAppMenu(): void {
         {
           label: 'Open Google Flow Web',
           click: () => void shell.openExternal('https://flow.google.com/'),
+        },
+        {
+          label: 'Check for Updates...',
+          click: async () => {
+            const result = await checkForUpdates();
+            if (result.error) {
+              await dialog.showMessageBox({
+                type: 'warning',
+                title: 'Update check failed',
+                message: result.error,
+              });
+              return;
+            }
+            if (result.updateAvailable && result.latestVersion) {
+              const choice = await dialog.showMessageBox({
+                type: 'info',
+                title: 'Update available',
+                message: `${APP_TITLE} v${result.latestVersion} is available`,
+                detail: `You are currently running v${result.currentVersion}. Open the GitHub Release page to download the new installer?`,
+                buttons: ['Open Releases', 'Later'],
+                defaultId: 0,
+                cancelId: 1,
+              });
+              if (choice.response === 0) {
+                void shell.openExternal(result.releaseUrl);
+              }
+            } else {
+              await dialog.showMessageBox({
+                type: 'info',
+                title: 'Up to date',
+                message: `${APP_TITLE} v${result.currentVersion} is the latest version.`,
+              });
+            }
+          },
         },
         {
           label: 'About Flow Studio',
@@ -514,6 +651,32 @@ function registerIpc(): void {
     return status;
   });
 
+  ipcMain.handle('flow:set-launch-at-login', async (event, enabled: boolean) => {
+    assertAuthorized(event);
+    applyLaunchAtLogin(Boolean(enabled));
+    const status = buildStatusPayload();
+    pushDesktopStatus();
+    return status;
+  });
+
+  ipcMain.handle('flow:get-logs', async (event) => {
+    assertAuthorized(event);
+    return {
+      logFile: paths.logFile,
+      lines: supervisor.readLogTail(120),
+    };
+  });
+
+  ipcMain.handle('flow:open-log-file', async (event) => {
+    assertAuthorized(event);
+    openServiceLogFile();
+  });
+
+  ipcMain.handle('flow:check-updates', async (event) => {
+    assertAuthorized(event);
+    return checkForUpdates();
+  });
+
   ipcMain.handle('flow:open-outputs-folder', async (event) => {
     assertAuthorized(event);
     mkdirSync(paths.outputsDir, { recursive: true });
@@ -539,10 +702,10 @@ function registerIpc(): void {
     if (typeof assetId !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(assetId)) {
       throw new Error('Invalid asset id');
     }
-    const result = await supervisor.apiRequest<{ assets: Array<{ id: string; filePath: string }> }>(
-      '/assets?limit=1000'
+    const result = await supervisor.apiRequest<{ asset: { id: string; filePath: string } }>(
+      `/assets/${encodeURIComponent(assetId)}`
     );
-    const asset = result.assets.find((item) => item.id === assetId);
+    const asset = result.asset;
     if (!asset) {
       throw new Error('Asset not found');
     }
@@ -608,6 +771,17 @@ function createWindow(): BrowserWindow {
   });
 
   win.webContents.on('will-navigate', (event, targetUrl) => {
+    const currentUrl = win.webContents.getURL();
+    if (currentUrl.startsWith('data:text/html;') && targetUrl === 'flow-splash://retry') {
+      event.preventDefault();
+      void startAndLoadDaemon();
+      return;
+    }
+    if (currentUrl.startsWith('data:text/html;') && targetUrl === 'flow-splash://open-logs') {
+      event.preventDefault();
+      openServiceLogFile();
+      return;
+    }
     const allowed =
       targetUrl.startsWith(`${paths.daemonUrl}/`) ||
       targetUrl === paths.daemonUrl ||
@@ -662,6 +836,33 @@ app.on('window-all-closed', () => {
   }
 });
 
+async function startAndLoadDaemon(): Promise<boolean> {
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  await mainWindow.loadURL(splashDataUrl('Starting local Google Flow service...'));
+  try {
+    const health = await supervisor.ensureReady();
+    updateTray(health);
+    supervisor.startEventLoop({
+      onEvent: handleSseEvent,
+      onHealthUpdate: (h) => {
+        updateTray(h);
+        pushDesktopStatus();
+      },
+      onRecovered: () => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          void mainWindow.loadURL(`${paths.daemonUrl}/`);
+        }
+      },
+    });
+    await mainWindow.loadURL(`${paths.daemonUrl}/`);
+    return true;
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    await mainWindow.loadURL(splashDataUrl(`Could not start local service:\n${message}`, true));
+    return false;
+  }
+}
+
 async function bootstrap(): Promise<void> {
   nativeTheme.themeSource = 'dark';
   paths = resolveDesktopPaths(app.isPackaged);
@@ -686,64 +887,47 @@ async function bootstrap(): Promise<void> {
       if (level >= 2) smokeConsoleErrors.push(message);
     });
   }
-  await mainWindow.loadURL(splashDataUrl('Starting local Google Flow service...'));
 
-  try {
-    const health = await supervisor.ensureReady();
-    updateTray(health);
-    supervisor.startEventLoop({
-      onEvent: handleSseEvent,
-      onHealthUpdate: (h) => {
-        updateTray(h);
-        pushDesktopStatus();
-      },
-      onRecovered: () => {
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          void mainWindow.loadURL(`${paths.daemonUrl}/`);
-        }
-      },
-    });
-    await mainWindow.loadURL(`${paths.daemonUrl}/`);
-
+  const started = await startAndLoadDaemon();
+  if (!started) {
     if (isSmokeTest) {
-      const probe = await mainWindow.webContents.executeJavaScript(`(async () => {
-        const deadline = Date.now() + 8000;
-        while (Date.now() < deadline) {
-          const brand = document.querySelector('.brand-wordmark');
-          const statusEl = document.querySelector('.session-status');
-          const statusText = statusEl?.textContent?.trim() || '';
-          if (brand && statusText && !statusText.includes('Connecting')) break;
-          await new Promise((r) => setTimeout(r, 100));
-        }
-        const hasBridge = Boolean(window.flowDesktop && window.flowDesktop.isDesktop === true);
-        const status = hasBridge ? await window.flowDesktop.getDesktopStatus() : null;
-        const title = document.title;
-        const brandText = document.querySelector('.brand-wordmark')?.textContent?.trim() || '';
-        const hasBrand = Boolean(brandText);
-        const statusText = document.querySelector('.session-status')?.textContent?.trim() || '';
-        const hasOutputsBtn = Boolean(document.querySelector('button[aria-label="Open outputs folder"]'));
-        return { hasBridge, title, hasBrand, brandText, statusText, hasOutputsBtn, status };
-      })()`);
-      if (process.env.FLOW_SMOKE_SCREENSHOT) {
-        const { writeFileSync } = await import('node:fs');
-        const img = await mainWindow.webContents.capturePage();
-        writeFileSync(process.env.FLOW_SMOKE_SCREENSHOT, img.toPNG());
-      }
-      console.log('FLOW_STUDIO_SMOKE_OK ' + JSON.stringify({ ...probe, consoleErrors: smokeConsoleErrors }));
-      isQuitting = true;
-      supervisor.stopEventLoop();
-      await supervisor.stopDaemon(false);
-      app.exit(0);
-    }
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    await mainWindow.loadURL(splashDataUrl(`Could not start local service:\n${message}`, true));
-    if (isSmokeTest) {
-      console.error('FLOW_STUDIO_SMOKE_FAILED ' + message);
+      console.error('FLOW_STUDIO_SMOKE_FAILED ' + (supervisor.getLastError() || 'Startup failed'));
       isQuitting = true;
       await supervisor.stopDaemon(false);
       app.exit(1);
     }
+    return;
+  }
+
+  if (isSmokeTest) {
+    const probe = await mainWindow.webContents.executeJavaScript(`(async () => {
+      const deadline = Date.now() + 8000;
+      while (Date.now() < deadline) {
+        const brand = document.querySelector('.brand-wordmark');
+        const statusEl = document.querySelector('.session-status');
+        const statusText = statusEl?.textContent?.trim() || '';
+        if (brand && statusText && !statusText.includes('Connecting')) break;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      const hasBridge = Boolean(window.flowDesktop && window.flowDesktop.isDesktop === true);
+      const status = hasBridge ? await window.flowDesktop.getDesktopStatus() : null;
+      const title = document.title;
+      const brandText = document.querySelector('.brand-wordmark')?.textContent?.trim() || '';
+      const hasBrand = Boolean(brandText);
+      const statusText = document.querySelector('.session-status')?.textContent?.trim() || '';
+      const hasOutputsBtn = Boolean(document.querySelector('button[aria-label="Open outputs folder"]'));
+      const hasProfilesBtn = Boolean(document.querySelector('button[aria-label="Manage profiles"]'));
+      return { hasBridge, title, hasBrand, brandText, statusText, hasOutputsBtn, hasProfilesBtn, status };
+    })()`);
+    if (process.env.FLOW_SMOKE_SCREENSHOT) {
+      const img = await mainWindow.webContents.capturePage();
+      writeFileSync(process.env.FLOW_SMOKE_SCREENSHOT, img.toPNG());
+    }
+    console.log('FLOW_STUDIO_SMOKE_OK ' + JSON.stringify({ ...probe, consoleErrors: smokeConsoleErrors }));
+    isQuitting = true;
+    supervisor.stopEventLoop();
+    await supervisor.stopDaemon(false);
+    app.exit(0);
   }
 }
 

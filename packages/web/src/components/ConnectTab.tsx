@@ -1,8 +1,13 @@
 import { useEffect, useState } from 'react';
 import type { McpConfigResponse } from '@flow-studio/protocol';
-import { Check, Copy, FolderOpen, Monitor, RotateCw } from 'lucide-react';
+import { Check, Copy, ExternalLink, FileText, FolderOpen, Monitor, RefreshCw, RotateCw } from 'lucide-react';
 import type { FlowApiClient } from '../api.ts';
-import { getDesktopBridge, type DesktopStatusPayload } from '../desktop.ts';
+import {
+  getDesktopBridge,
+  type DesktopLogsPayload,
+  type DesktopStatusPayload,
+  type DesktopUpdateCheckResult,
+} from '../desktop.ts';
 
 interface ConnectTabProps {
   api: FlowApiClient;
@@ -18,6 +23,10 @@ export function ConnectTab({ api }: ConnectTabProps) {
   const [desktopStatus, setDesktopStatus] = useState<DesktopStatusPayload | null>(null);
   const [desktopMessage, setDesktopMessage] = useState<{ kind: 'info' | 'error'; text: string } | null>(null);
   const [restarting, setRestarting] = useState(false);
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<DesktopUpdateCheckResult | null>(null);
+  const [showLogs, setShowLogs] = useState(false);
+  const [logsPayload, setLogsPayload] = useState<DesktopLogsPayload | null>(null);
   const desktop = getDesktopBridge();
 
   useEffect(() => {
@@ -44,6 +53,17 @@ export function ConnectTab({ api }: ConnectTabProps) {
     }
   }
 
+  async function handleToggleLaunchAtLogin(enabled: boolean) {
+    if (!desktop) return;
+    setDesktopMessage(null);
+    try {
+      const next = await desktop.setLaunchAtLogin(enabled);
+      setDesktopStatus(next);
+    } catch (err) {
+      setDesktopMessage({ kind: 'error', text: err instanceof Error ? err.message : String(err) });
+    }
+  }
+
   async function handleRestartService() {
     if (!desktop) return;
     const isExternal = desktopStatus?.daemonOwner === 'external';
@@ -63,18 +83,57 @@ export function ConnectTab({ api }: ConnectTabProps) {
     }
   }
 
+  async function handleCheckUpdates() {
+    if (!desktop) return;
+    setCheckingUpdates(true);
+    setDesktopMessage(null);
+    try {
+      const result = await desktop.checkForUpdates();
+      setUpdateInfo(result);
+      if (result.error) {
+        setDesktopMessage({ kind: 'error', text: result.error });
+      } else if (result.updateAvailable && result.latestVersion) {
+        setDesktopMessage({
+          kind: 'info',
+          text: `Version v${result.latestVersion} is available (currently v${result.currentVersion}).`,
+        });
+      } else {
+        setDesktopMessage({
+          kind: 'info',
+          text: `Flow Studio v${result.currentVersion} is up to date.`,
+        });
+      }
+    } catch (err) {
+      setDesktopMessage({ kind: 'error', text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setCheckingUpdates(false);
+    }
+  }
+
+  async function handleLoadLogs() {
+    if (!desktop) return;
+    try {
+      const data = await desktop.getDaemonLogs();
+      setLogsPayload(data);
+      setShowLogs(true);
+    } catch (err) {
+      setDesktopMessage({ kind: 'error', text: err instanceof Error ? err.message : String(err) });
+    }
+  }
+
   async function copyText(key: string, value: string) {
     await navigator.clipboard.writeText(value);
     setCopiedKey(key);
     setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 1800);
   }
 
+  const cliPrefix = desktopStatus?.cliBinPath ? `"${desktopStatus.cliBinPath}"` : 'npm run cli --';
   const cliExamples = [
-    'npm run cli -- status',
-    'npm run cli -- launch --browser edge',
-    'npm run cli -- video "Slow tracking shot of rain over neon Tokyo alley" --ratio 16:9 --wait',
-    'npm run cli -- image "Architectural concrete pavilion at golden hour" --ratio 16:9 --wait',
-    'npm run cli -- inspect',
+    `${cliPrefix} status`,
+    `${cliPrefix} launch --browser edge`,
+    `${cliPrefix} video "Slow tracking shot of rain over neon Tokyo alley" --ratio 16:9 --wait`,
+    `${cliPrefix} image "Architectural concrete pavilion at golden hour" --ratio 16:9 --wait`,
+    `${cliPrefix} inspect`,
   ].join('\n');
 
   let activeSnippet = '';
@@ -175,7 +234,7 @@ export function ConnectTab({ api }: ConnectTabProps) {
                 1. Open edge://extensions or chrome://extensions and enable Developer mode.
               </p>
               <p className="meta-text" style={{ marginTop: 4 }}>
-                2. Click Load unpacked and select the packages/extension folder in this repository.
+                2. Click Load unpacked and select {desktop ? 'the bundled extension folder below.' : 'the packages/extension folder in this repository.'}
               </p>
               <p className="meta-text" style={{ marginTop: 4 }}>
                 3. Open the extension popup, click Config, and paste the bearer token below.
@@ -220,7 +279,7 @@ export function ConnectTab({ api }: ConnectTabProps) {
                   Desktop app settings
                 </h2>
                 <p className="meta-text">
-                  Flow Studio v{desktopStatus?.appVersion ?? '0.1.0'} shares the local service, browser login, and SQLite state with MCP and CLI.
+                  Flow Studio v{desktopStatus?.appVersion ?? '0.2.0'} shares the local service, browser login, and SQLite state with MCP and CLI.
                 </p>
               </div>
               <span className={`session-status ${desktopStatus?.daemonReady ? 'ready' : 'warn'}`}>
@@ -250,6 +309,23 @@ export function ConnectTab({ api }: ConnectTabProps) {
                 <span>Minimize to system tray when closing window so active generations and MCP keep running</span>
               </label>
 
+              <label
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 10,
+                  cursor: 'pointer',
+                  fontSize: 'var(--text-body)',
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={desktopStatus?.launchAtLogin ?? false}
+                  onChange={(e) => void handleToggleLaunchAtLogin(e.target.checked)}
+                />
+                <span>Start Flow Studio automatically when signing into Windows</span>
+              </label>
+
               {desktopMessage && (
                 <p
                   className="meta-text"
@@ -277,7 +353,63 @@ export function ConnectTab({ api }: ConnectTabProps) {
                   <RotateCw size={15} />
                   {restarting ? 'Restarting...' : 'Restart local service'}
                 </button>
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={checkingUpdates}
+                  onClick={() => void handleCheckUpdates()}
+                >
+                  <RefreshCw size={15} />
+                  {checkingUpdates ? 'Checking...' : 'Check for updates'}
+                </button>
+                {updateInfo?.updateAvailable && updateInfo.releaseUrl && (
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => void desktop.openExternal(updateInfo.releaseUrl)}
+                  >
+                    <ExternalLink size={15} />
+                    Download v{updateInfo.latestVersion}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => (showLogs ? setShowLogs(false) : void handleLoadLogs())}
+                >
+                  <FileText size={15} />
+                  {showLogs ? 'Hide service logs' : 'View service logs'}
+                </button>
               </div>
+
+              {showLogs && (
+                <div className="form-stack" style={{ gap: 10 }}>
+                  <div className="inline-actions">
+                    <span className="meta-text mono">{logsPayload?.logFile ?? desktopStatus?.logFile ?? ''}</span>
+                    <button type="button" className="btn" onClick={() => void handleLoadLogs()}>
+                      <RefreshCw size={14} />
+                      Refresh
+                    </button>
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => void copyText('logs', (logsPayload?.lines ?? []).join('\n'))}
+                    >
+                      {copiedKey === 'logs' ? <Check size={14} /> : <Copy size={14} />}
+                      {copiedKey === 'logs' ? 'Copied' : 'Copy logs'}
+                    </button>
+                    <button type="button" className="btn" onClick={() => void desktop.openLogFile()}>
+                      <FolderOpen size={14} />
+                      Open log file
+                    </button>
+                  </div>
+                  <pre className="log-viewer">
+                    {logsPayload && logsPayload.lines.length > 0
+                      ? logsPayload.lines.join('\n')
+                      : 'No bundled daemon log entries recorded in this session.'}
+                  </pre>
+                </div>
+              )}
             </div>
           </div>
         </section>

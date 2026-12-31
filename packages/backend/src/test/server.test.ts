@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -168,4 +169,38 @@ test('SSE Last-Event-ID replay then live events in increasing order', { timeout:
   } finally {
     await stream.return(undefined);
   }
+});
+
+test('asset detail, prompt search, retry, deletion and profile removal', async t => {
+  const { api, wait } = await fixture(t);
+  const firstRes = await api('/tasks', 'POST', { ...input, workflow: 'create_image', prompt: 'winter cabin snow' });
+  const firstTask = (await firstRes.json()).task;
+  const done = await wait(firstTask.id, 'succeeded');
+  const asset = done.assets[0];
+  const single = await (await api('/assets/' + asset.id)).json();
+  assert.equal(single.asset.id, asset.id);
+  assert.equal(single.asset.prompt, 'winter cabin snow');
+  assert.equal(single.asset.workflow, 'create_image');
+  assert.equal((await (await api('/assets?q=CABIN')).json()).assets.length, 1);
+  assert.equal((await (await api('/assets?q=nonexistent')).json()).assets.length, 0);
+  const retryRes = await api('/tasks/' + done.id + '/retry', 'POST');
+  assert.equal(retryRes.status, 202);
+  const retried = await wait((await retryRes.json()).task.id, 'succeeded');
+  assert.notEqual(retried.id, done.id);
+  assert.equal(retried.prompt, done.prompt);
+  assert.equal((await (await api('/assets?limit=1&offset=1')).json()).assets.length, 1);
+
+  assert.equal(existsSync(asset.filePath), true);
+  assert.equal((await api('/assets/' + asset.id, 'DELETE')).status, 200);
+  assert.equal((await api('/assets/' + asset.id)).status, 404);
+  assert.equal(existsSync(asset.filePath), false);
+
+  assert.equal((await api('/tasks/' + retried.id, 'DELETE')).status, 200);
+  assert.equal((await api('/tasks/' + retried.id)).status, 404);
+  assert.equal(existsSync(retried.assets[0].filePath), false);
+
+  assert.equal((await api('/profiles/default', 'DELETE')).status, 400);
+  assert.equal((await api('/profiles', 'POST', { id: 'alt', label: 'Alt Account' })).status, 201);
+  assert.equal((await api('/profiles/alt', 'DELETE')).status, 200);
+  assert.equal((await api('/profiles/alt/status')).status, 404);
 });

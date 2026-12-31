@@ -1,6 +1,6 @@
 # Google Flow Bridge Contract
 
-This document defines the shared architecture and wire contract between the backend (owned by Codex in `packages/backend`), the shared protocol (`packages/protocol`), the Web Studio UI (`packages/web`), and the Chrome/Edge Manifest V3 companion extension (`packages/extension`).
+This document defines the shared architecture and wire contract between the local backend (`packages/backend`), the shared protocol (`packages/protocol`), the Web Studio UI (`packages/web`), the Electron desktop app (`packages/desktop`), and the Chrome/Edge Manifest V3 companion extension (`packages/extension`).
 
 ## Architecture Rules
 
@@ -35,14 +35,19 @@ This document defines the shared architecture and wire contract between the back
 | GET | `/api/v1/profiles/:id/status` | Probe live browser/Flow login state for a profile |
 | POST | `/api/v1/profiles/:id/launch` | Launch or attach Edge/Chrome CDP and open Google Flow |
 | POST | `/api/v1/profiles/:id/stop` | Cleanly detach and close a daemon-managed browser |
+| DELETE | `/api/v1/profiles/:id` | Delete a stopped non-default profile with no active tasks |
 | POST | `/api/v1/uploads` | Upload reference image via `multipart/form-data` (`file`) or JSON `{ fileName, mimeType, base64 }` |
 | GET | `/api/v1/uploads/:id/file` | Stream an uploaded reference image for preview |
 | POST | `/api/v1/tasks` | Enqueue a Flow workflow task (`CreateTaskInput`, optional `Idempotency-Key` header) |
-| GET | `/api/v1/tasks` | List tasks (optional `?status=&profileId=&limit=`) |
+| GET | `/api/v1/tasks` | List tasks (optional `?status=&profileId=&q=&limit=&offset=`) |
 | GET | `/api/v1/tasks/:id` | Fetch full `TaskRecord` including logs, assets, and `actionRequired` |
 | POST | `/api/v1/tasks/:id/resume` | Re-verify browser state after manual login/verification and resume task |
 | POST | `/api/v1/tasks/:id/cancel` | Cancel a queued or running task |
-| GET | `/api/v1/assets` | List downloaded assets (`?kind=&taskId=&limit=`) |
+| POST | `/api/v1/tasks/:id/retry` | Clone and re-enqueue a completed, failed, or canceled task |
+| DELETE | `/api/v1/tasks/:id` | Delete a non-active task record and its local output directory |
+| GET | `/api/v1/assets` | List downloaded assets (`?kind=&taskId=&q=&limit=&offset=`) |
+| GET | `/api/v1/assets/:id` | Fetch a single asset record enriched with source prompt and workflow |
+| DELETE | `/api/v1/assets/:id` | Delete an asset record and its media/metadata files on disk |
 | GET | `/api/v1/assets/:id/file` | Stream MP4/PNG/WebP with HTTP Range (`206 Partial Content`) support |
 | GET | `/api/v1/assets/:id/meta` | Return asset sidecar metadata JSON |
 | GET | `/api/v1/diagnostics/dom` | Probe live Google Flow DOM against selector registry (`?profileId=&selectorKey=`) |

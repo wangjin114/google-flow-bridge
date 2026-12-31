@@ -1,6 +1,6 @@
 {
   "name": "@flow-studio/desktop",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Flow Studio desktop application for Google Flow (Electron 45 + decoupled local daemon, MCP server, and asset library).",
   "author": "Flow Studio",

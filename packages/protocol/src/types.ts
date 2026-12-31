@@ -34,6 +34,27 @@ export const FlowModelSchema = z.enum([
 ]);
 export type FlowModel = z.infer<typeof FlowModelSchema>;
 
+export const IMAGE_FLOW_MODELS: readonly FlowModel[] = [
+  'auto',
+  'nano_banana_3',
+  'nano_banana_2_1',
+  'nano_banana_2_lite',
+  'imagen_4',
+  'nano_banana',
+] as const;
+
+export const VIDEO_FLOW_MODELS: readonly FlowModel[] = [
+  'auto',
+  'omni_1_2_flash',
+  'veo_3_1_lite',
+  'veo_3_1_fast',
+  'veo_3_1_quality',
+  'veo_3_fast',
+  'veo_3_quality',
+  'veo_2_fast',
+  'veo_2_quality',
+] as const;
+
 export const TaskStatusSchema = z.enum([
   'queued',
   'running',
@@ -158,6 +179,8 @@ export const MediaAssetSchema = z.object({
   height: z.number().int().positive().optional(),
   durationSec: z.number().positive().optional(),
   capturedVia: z.enum(['network_url', 'playwright_download', 'cdp_body']),
+  prompt: z.string().optional(),
+  workflow: WorkflowTypeSchema.optional(),
   createdAt: z.string(),
 });
 export type MediaAsset = z.infer<typeof MediaAssetSchema>;
@@ -325,12 +348,15 @@ export type HealthResponse = z.infer<typeof HealthResponseSchema>;
 export const SseEventTypeSchema = z.enum([
   'daemon.ready',
   'profile.updated',
+  'profile.deleted',
   'task.created',
   'task.updated',
   'task.needs_user_action',
   'task.completed',
   'task.failed',
   'task.canceled',
+  'task.deleted',
+  'asset.deleted',
   'selector.degraded',
   'extension.heartbeat',
 ]);
