@@ -10,12 +10,18 @@ import {
   type WorkflowType,
 } from '@flow-studio/protocol';
 import {
+  ChevronDown,
+  ChevronRight,
+  Clapperboard,
   CopyPlus,
   Download,
   Film,
   FolderOpen,
+  Image as ImageIcon,
   ImagePlus,
+  Layers,
   Play,
+  Power,
   RefreshCw,
   RotateCcw,
   Square,
@@ -24,6 +30,7 @@ import {
 } from 'lucide-react';
 import type { FlowApiClient } from '../api.ts';
 import { getDesktopBridge } from '../desktop.ts';
+import { tr, type Locale } from '../i18n.ts';
 
 interface FrameRef {
   filePath: string;
@@ -43,7 +50,11 @@ export interface ComposerSeed {
 
 interface StudioTabProps {
   api: FlowApiClient;
+  lang: Locale;
   profileId: string;
+  browserRunning: boolean;
+  busyBrowser: boolean;
+  onLaunchBrowser: () => void;
   tasks: TaskRecord[];
   selectedTaskId: string | null;
   onSelectTask: (id: string) => void;
@@ -65,17 +76,12 @@ interface StudioTabProps {
   composerSeed: ComposerSeed | null;
 }
 
-const WORKFLOW_OPTIONS: Array<{ value: WorkflowType; label: string }> = [
-  { value: 'text_to_video', label: 'Text to video' },
-  { value: 'frames_to_video', label: 'Frames to video' },
-  { value: 'ingredients_to_video', label: 'Ingredients' },
-  { value: 'create_image', label: 'Create image' },
-];
+type QueueFilter = 'all' | 'active' | 'done' | 'failed';
 
 const MODEL_LABELS: Record<FlowModel, string> = {
   auto: 'Auto (Flow default)',
   omni_1_2_flash: 'Omni 1.2 Flash',
-  veo_3_1_lite: 'Veo 3.1 - Lite',
+  veo_3_1_lite: 'Veo 3.1 Lite',
   nano_banana_3: 'Nano Banana 3',
   nano_banana_2_1: 'Nano Banana 2.1',
   nano_banana_2_lite: 'Nano Banana 2 Lite',
@@ -91,6 +97,28 @@ const MODEL_LABELS: Record<FlowModel, string> = {
 
 const RATIOS: AspectRatio[] = ['16:9', '9:16', '1:1'];
 
+const VIDEO_STARTERS: Record<Locale, string[]> = {
+  en: [
+    'Slow tracking shot along a rain-slicked Kyoto alley at dusk, warm paper lanterns reflecting in puddles, 35mm cinema lens.',
+    'Low-angle aerial glide over misty basalt sea cliffs at sunrise, golden rim light breaking through low coastal clouds.',
+  ],
+  zh: [
+    '黄昏细雨中的京都石板小巷缓慢推进镜头，温暖纸灯笼倒映在积水中，35mm 电影镜头质感，自然雨声。',
+    '清晨薄雾笼罩的玄武岩海岸悬崖低空航拍，金色晨光穿透低垂海云，电影级宽银幕构图。',
+  ],
+};
+
+const IMAGE_STARTERS: Record<Locale, string[]> = {
+  en: [
+    'Minimalist matte bronze mechanical watch resting on wet dark slate, soft side key light, sharp macro studio photography.',
+    'Sunlit concrete architectural courtyard with a solitary olive tree casting crisp geometric shadows, editorial medium-format photo.',
+  ],
+  zh: [
+    '哑光青铜机械腕表静置在微湿的深色板岩上，柔和侧逆主光，微距棚拍质感，极简高级商业摄影。',
+    '午后阳光洒进极简清水混凝土建筑庭院，一棵橄榄树投下利落几何光影，中画幅建筑杂志摄影。',
+  ],
+};
+
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
@@ -103,9 +131,22 @@ function formatTime(iso: string): string {
   return d.toLocaleTimeString([], { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
 }
 
+function formatElapsed(startIso: string, nowMs: number): string {
+  const start = Date.parse(startIso);
+  if (Number.isNaN(start)) return '00:00';
+  const sec = Math.max(0, Math.floor((nowMs - start) / 1000));
+  const mm = String(Math.floor(sec / 60)).padStart(2, '0');
+  const ss = String(sec % 60).padStart(2, '0');
+  return `${mm}:${ss}`;
+}
+
 export function StudioTab({
   api,
+  lang,
   profileId,
+  browserRunning,
+  busyBrowser,
+  onLaunchBrowser,
   tasks,
   selectedTaskId,
   onSelectTask,
@@ -131,10 +172,17 @@ export function StudioTab({
   const [aspectRatio, setAspectRatio] = useState<AspectRatio>('16:9');
   const [outputCount, setOutputCount] = useState<number>(1);
   const [projectUrl, setProjectUrl] = useState('');
+  const [timeoutSec, setTimeoutSec] = useState<number>(420);
+  const [showAdvanced, setShowAdvanced] = useState(false);
+
   const [submitting, setSubmitting] = useState(false);
   const [uploadingSlot, setUploadingSlot] = useState<string | null>(null);
+  const [dragTarget, setDragTarget] = useState<'start' | 'end' | 'ingredient' | null>(null);
   const [busyTaskAction, setBusyTaskAction] = useState<string | null>(null);
   const [selectedAssetIndex, setSelectedAssetIndex] = useState(0);
+  const [queueFilter, setQueueFilter] = useState<QueueFilter>('all');
+  const [logsExpanded, setLogsExpanded] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const [feedback, setFeedback] = useState<{ kind: 'info' | 'error'; text: string } | null>(null);
   const desktop = getDesktopBridge();
 
@@ -160,17 +208,57 @@ export function StudioTab({
     setAspectRatio(composerSeed.aspectRatio);
     setOutputCount(composerSeed.outputCount);
     setProjectUrl(composerSeed.projectUrl);
-    setFeedback({ kind: 'info', text: 'Loaded prompt settings into composer.' });
-  }, [composerSeed]);
+    if (composerSeed.projectUrl) setShowAdvanced(true);
+    setFeedback({
+      kind: 'info',
+      text: lang === 'zh' ? '已将提示词与参数填入创作台。' : 'Loaded prompt settings into composer.',
+    });
+  }, [composerSeed, lang]);
 
   const selectedTask = tasks.find((t) => t.id === selectedTaskId) ?? tasks[0] ?? null;
   const taskAssets = selectedTask?.assets ?? [];
   const safeAssetIndex = taskAssets.length > 0 ? Math.min(selectedAssetIndex, taskAssets.length - 1) : 0;
   const previewAsset: MediaAsset | null = taskAssets[safeAssetIndex] ?? null;
+  const isSelectedActive =
+    selectedTask !== null && ['queued', 'running', 'downloading'].includes(selectedTask.status);
 
   useEffect(() => {
     setSelectedAssetIndex(0);
-  }, [selectedTask?.id]);
+    if (selectedTask) {
+      setLogsExpanded(['running', 'downloading', 'failed', 'needs_user_action'].includes(selectedTask.status));
+    }
+  }, [selectedTask?.id, selectedTask?.status]);
+
+  useEffect(() => {
+    if (!isSelectedActive) return;
+    setNowMs(Date.now());
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [isSelectedActive]);
+
+  useEffect(() => {
+    if (taskAssets.length <= 1) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return;
+      if (e.key === 'ArrowRight') {
+        setSelectedAssetIndex((idx) => (idx + 1) % taskAssets.length);
+      } else if (e.key === 'ArrowLeft') {
+        setSelectedAssetIndex((idx) => (idx - 1 + taskAssets.length) % taskAssets.length);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [taskAssets.length]);
+
+  const filteredTasks = useMemo(() => {
+    if (queueFilter === 'all') return tasks;
+    if (queueFilter === 'active') {
+      return tasks.filter((t) => ['queued', 'running', 'downloading', 'needs_user_action'].includes(t.status));
+    }
+    if (queueFilter === 'done') return tasks.filter((t) => t.status === 'succeeded');
+    return tasks.filter((t) => t.status === 'failed' || t.status === 'canceled');
+  }, [tasks, queueFilter]);
 
   async function handleFileUpload(file: File, target: 'start' | 'end' | 'ingredient') {
     setUploadingSlot(target);
@@ -194,23 +282,38 @@ export function StudioTab({
     }
   }
 
-  async function handleSubmit(event: React.FormEvent) {
-    event.preventDefault();
+  function handleDrop(e: React.DragEvent, target: 'start' | 'end' | 'ingredient') {
+    e.preventDefault();
+    setDragTarget(null);
+    const file = e.dataTransfer.files?.[0];
+    if (file && file.type.startsWith('image/')) {
+      void handleFileUpload(file, target);
+    }
+  }
+
+  async function submitPrompt() {
     const cleanPrompt = prompt.trim();
-    if (!cleanPrompt) return;
+    if (!cleanPrompt || submitting) return;
 
     if (workflow === 'frames_to_video' && !startFrame && !endFrame) {
-      setFeedback({ kind: 'error', text: 'Upload or pick at least a start frame or end frame for Frames to video.' });
+      setFeedback({
+        kind: 'error',
+        text: lang === 'zh' ? '首尾帧模式请至少上传一张首帧或尾帧图片。' : 'Upload at least a start or end frame.',
+      });
       return;
     }
     if (workflow === 'ingredients_to_video' && ingredients.length === 0) {
-      setFeedback({ kind: 'error', text: 'Add at least one reference image for Ingredients to video.' });
+      setFeedback({
+        kind: 'error',
+        text: lang === 'zh' ? '参考素材模式请至少添加一张图片。' : 'Add at least one reference image.',
+      });
       return;
     }
 
     setSubmitting(true);
     setFeedback(null);
     try {
+      const clampedTimeout = Math.max(30, Math.min(1800, Number(timeoutSec) || 420));
       const { task } = await api.createTask({
         profileId,
         workflow,
@@ -226,18 +329,26 @@ export function StudioTab({
           model,
           aspectRatio,
           outputCount,
-          timeoutSec: 420,
+          timeoutSec: clampedTimeout,
           autoDownload: true,
         },
       });
       onTaskCreated(task);
       onSelectTask(task.id);
-      setFeedback({ kind: 'info', text: `Task ${task.id} queued for Google Flow.` });
+      setFeedback({
+        kind: 'info',
+        text: lang === 'zh' ? '任务已加入 Google Flow 队列。' : `Queued task ${task.id}.`,
+      });
     } catch (err) {
       setFeedback({ kind: 'error', text: err instanceof Error ? err.message : String(err) });
     } finally {
       setSubmitting(false);
     }
+  }
+
+  function handleSubmit(event: React.FormEvent) {
+    event.preventDefault();
+    void submitPrompt();
   }
 
   async function handleResume(taskId: string) {
@@ -273,7 +384,6 @@ export function StudioTab({
       const { task } = await api.retryTask(taskId);
       onTaskCreated(task);
       onSelectTask(task.id);
-      setFeedback({ kind: 'info', text: `Retried as task ${task.id}.` });
     } catch (err) {
       setFeedback({ kind: 'error', text: err instanceof Error ? err.message : String(err) });
     } finally {
@@ -282,15 +392,16 @@ export function StudioTab({
   }
 
   async function handleDelete(task: TaskRecord) {
-    if (!window.confirm('Delete this task record and its downloaded output files?')) {
-      return;
-    }
+    const msg =
+      lang === 'zh'
+        ? '确定删除这条任务记录以及对应的本地生成文件吗？'
+        : 'Delete this task record and its downloaded output files?';
+    if (!window.confirm(msg)) return;
     setFeedback(null);
     setBusyTaskAction('delete');
     try {
       await api.deleteTask(task.id);
       onTaskDeleted(task.id);
-      setFeedback({ kind: 'info', text: 'Task deleted.' });
     } catch (err) {
       setFeedback({ kind: 'error', text: err instanceof Error ? err.message : String(err) });
     } finally {
@@ -308,25 +419,34 @@ export function StudioTab({
     setAspectRatio(task.options.aspectRatio);
     setOutputCount(task.options.outputCount);
     setProjectUrl(task.inputs.projectUrl ?? task.projectUrl ?? '');
-    setFeedback({ kind: 'info', text: 'Loaded prompt and parameters into composer.' });
+    setTimeoutSec(task.options.timeoutSec ?? 420);
   }
 
+  const workflowOptions: Array<{ value: WorkflowType; label: string; icon: typeof Film }> = [
+    { value: 'text_to_video', label: tr(lang, 'wfTextToVideo'), icon: Film },
+    { value: 'frames_to_video', label: tr(lang, 'wfFramesToVideo'), icon: Clapperboard },
+    { value: 'ingredients_to_video', label: tr(lang, 'wfIngredientsToVideo'), icon: Layers },
+    { value: 'create_image', label: tr(lang, 'wfCreateImage'), icon: ImageIcon },
+  ];
+
+  const starters = workflow === 'create_image' ? IMAGE_STARTERS[lang] : VIDEO_STARTERS[lang];
   const isTerminalTask =
     selectedTask !== null && ['succeeded', 'failed', 'canceled'].includes(selectedTask.status);
 
   return (
-    <div className="studio-grid">
-      <section className="panel">
-        <div className="panel-section">
-          <div className="section-header">
-            <h2>Compose shot</h2>
-          </div>
+    <div className="studio-workspace">
+      <aside className="composer-rail">
+        <div className="section-header" style={{ marginBottom: 16 }}>
+          <h2>{tr(lang, 'composeTitle')}</h2>
+        </div>
 
-          <form className="form-stack" onSubmit={handleSubmit}>
-            <div className="field">
-              <span className="field-label">Workflow</span>
-              <div className="segmented" role="tablist" aria-label="Flow workflow">
-                {WORKFLOW_OPTIONS.map((opt) => (
+        <form className="form-stack" onSubmit={handleSubmit}>
+          <div className="field">
+            <span className="field-label">{tr(lang, 'workflowLabel')}</span>
+            <div className="segmented segmented-flex" role="tablist" aria-label={tr(lang, 'workflowLabel')}>
+              {workflowOptions.map((opt) => {
+                const Icon = opt.icon;
+                return (
                   <button
                     key={opt.value}
                     type="button"
@@ -335,508 +455,696 @@ export function StudioTab({
                     className={`segmented-item${workflow === opt.value ? ' active' : ''}`}
                     onClick={() => onWorkflowChange(opt.value)}
                   >
-                    {opt.label}
+                    <Icon size={13} />
+                    <span>{opt.label}</span>
                   </button>
-                ))}
-              </div>
+                );
+              })}
             </div>
-
-            <label className="field">
-              <span className="field-label">Prompt</span>
-              <textarea
-                className="textarea"
-                value={prompt}
-                onChange={(e) => setPrompt(e.target.value)}
-                placeholder="Describe camera framing, motion, lighting, lens character, and ambient audio..."
-                required
-              />
-            </label>
-
-            {workflow === 'frames_to_video' && (
-              <div className="upload-grid">
-                <div className="upload-slot">
-                  <span className="field-label">Start frame</span>
-                  {startFrame ? (
-                    <>
-                      <img src={startFrame.previewUrl} alt={startFrame.fileName} className="upload-thumb" />
-                      <div className="upload-actions">
-                        <span className="meta-text">{startFrame.fileName}</span>
-                        <button
-                          type="button"
-                          className="btn btn-ghost"
-                          onClick={() => onSetStartFrame(null)}
-                          aria-label="Remove start frame"
-                        >
-                          <Trash2 size={15} />
-                        </button>
-                      </div>
-                    </>
-                  ) : (
-                    <button
-                      type="button"
-                      className="btn"
-                      disabled={uploadingSlot === 'start'}
-                      onClick={() => startInputRef.current?.click()}
-                    >
-                      <Upload size={15} />
-                      {uploadingSlot === 'start' ? 'Uploading...' : 'Upload start frame'}
-                    </button>
-                  )}
-                  <input
-                    ref={startInputRef}
-                    type="file"
-                    accept="image/png,image/jpeg,image/webp"
-                    hidden
-                    onChange={(e) => {
-                      const file = e.target.files?.[0];
-                      if (file) void handleFileUpload(file, 'start');
-                      e.target.value = '';
-                    }}
-                  />
-                </div>
-
-                <div className="upload-slot">
-                  <span className="field-label">End frame</span>
-                  {endFrame ? (
-                    <>
-                      <img src={endFrame.previewUrl} alt={endFrame.fileName} className="upload-thumb" />
-                      <div className="upload-actions">
-                        <span className="meta-text">{endFrame.fileName}</span>
-                        <button
-                          type="button"
-                          className="btn btn-ghost"
-                          onClick={() => onSetEndFrame(null)}
-                          aria-label="Remove end frame"
-                        >
-                          <Trash2 size={15} />
-                        </button>
-                      </div>
-                    </>
-                  ) : (
-                    <button
-                      type="button"
-                      className="btn"
-                      disabled={uploadingSlot === 'end'}
-                      onClick={() => endInputRef.current?.click()}
-                    >
-                      <Upload size={15} />
-                      {uploadingSlot === 'end' ? 'Uploading...' : 'Upload end frame'}
-                    </button>
-                  )}
-                  <input
-                    ref={endInputRef}
-                    type="file"
-                    accept="image/png,image/jpeg,image/webp"
-                    hidden
-                    onChange={(e) => {
-                      const file = e.target.files?.[0];
-                      if (file) void handleFileUpload(file, 'end');
-                      e.target.value = '';
-                    }}
-                  />
-                </div>
-              </div>
-            )}
-
-            {workflow === 'ingredients_to_video' && (
-              <div className="field">
-                <span className="field-label">Reference ingredients (up to 4 images)</span>
-                <div className="ingredient-list">
-                  {ingredients.map((item, idx) => (
-                    <div key={`${item.filePath}-${idx}`} className="ingredient-row">
-                      <img src={item.previewUrl} alt={item.fileName} />
-                      <span className="meta-text" style={{ flex: 1 }}>
-                        {item.fileName}
-                      </span>
-                      <button
-                        type="button"
-                        className="btn btn-ghost"
-                        onClick={() => onSetIngredients(ingredients.filter((_, i) => i !== idx))}
-                        aria-label="Remove ingredient"
-                      >
-                        <Trash2 size={15} />
-                      </button>
-                    </div>
-                  ))}
-                  {ingredients.length < 4 && (
-                    <button
-                      type="button"
-                      className="btn"
-                      disabled={uploadingSlot === 'ingredient'}
-                      onClick={() => ingredientInputRef.current?.click()}
-                    >
-                      <ImagePlus size={15} />
-                      {uploadingSlot === 'ingredient' ? 'Uploading...' : 'Add ingredient image'}
-                    </button>
-                  )}
-                </div>
-                <input
-                  ref={ingredientInputRef}
-                  type="file"
-                  accept="image/png,image/jpeg,image/webp"
-                  hidden
-                  onChange={(e) => {
-                    const file = e.target.files?.[0];
-                    if (file) void handleFileUpload(file, 'ingredient');
-                    e.target.value = '';
-                  }}
-                />
-              </div>
-            )}
-
-            <div className="row-2">
-              <label className="field">
-                <span className="field-label">
-                  {workflow === 'create_image' ? 'Image model' : 'Video model'}
-                </span>
-                <select
-                  className="select"
-                  value={model}
-                  onChange={(e) => setModel(e.target.value as FlowModel)}
-                >
-                  {allowedModels.map((m) => (
-                    <option key={m} value={m}>
-                      {MODEL_LABELS[m]}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              <label className="field">
-                <span className="field-label">Outputs per prompt</span>
-                <select
-                  className="select"
-                  value={outputCount}
-                  onChange={(e) => setOutputCount(Number(e.target.value))}
-                >
-                  <option value={1}>1 output</option>
-                  <option value={2}>2 outputs</option>
-                  <option value={3}>3 outputs</option>
-                  <option value={4}>4 outputs</option>
-                </select>
-              </label>
-            </div>
-
-            <div className="field">
-              <span className="field-label">Aspect ratio</span>
-              <div className="segmented segmented-3" role="tablist" aria-label="Aspect ratio">
-                {RATIOS.map((r) => (
-                  <button
-                    key={r}
-                    type="button"
-                    role="tab"
-                    aria-selected={aspectRatio === r}
-                    className={`segmented-item${aspectRatio === r ? ' active' : ''}`}
-                    onClick={() => setAspectRatio(r)}
-                  >
-                    {r}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <label className="field">
-              <span className="field-label">Flow project URL (optional)</span>
-              <input
-                type="url"
-                className="input"
-                value={projectUrl}
-                onChange={(e) => setProjectUrl(e.target.value)}
-                placeholder="https://flow.google.com/project/..."
-              />
-            </label>
-
-            {feedback && (
-              <p
-                className="meta-text"
-                style={{ color: feedback.kind === 'error' ? 'var(--err)' : 'var(--accent)' }}
-              >
-                {feedback.text}
-              </p>
-            )}
-
-            <button type="submit" className="btn btn-primary" disabled={submitting}>
-              <Play size={15} />
-              {submitting ? 'Submitting to Flow...' : 'Generate in Google Flow'}
-            </button>
-          </form>
-        </div>
-      </section>
-
-      <div className="stage-wrap">
-        <section className="panel">
-          <div className="monitor-stage">
-            {previewAsset ? (
-              previewAsset.kind === 'video' ? (
-                <video
-                  key={previewAsset.id}
-                  controls
-                  playsInline
-                  preload="metadata"
-                  src={api.withTokenQuery(previewAsset.fileUrl)}
-                />
-              ) : (
-                <img
-                  key={previewAsset.id}
-                  src={api.withTokenQuery(previewAsset.fileUrl)}
-                  alt={selectedTask?.prompt ?? previewAsset.fileName}
-                />
-              )
-            ) : selectedTask?.actionRequired?.screenshotUrl ? (
-              <img
-                src={api.withTokenQuery(selectedTask.actionRequired.screenshotUrl)}
-                alt="Browser window requiring manual action"
-              />
-            ) : (
-              <div className="monitor-empty">
-                <Film size={28} style={{ marginBottom: 10, opacity: 0.7 }} />
-                <p style={{ margin: 0 }}>
-                  {selectedTask
-                    ? `Task ${selectedTask.id} is ${selectedTask.status.replace(/_/g, ' ')}. Generated videos and stills appear here automatically.`
-                    : 'Submit a prompt on the left or invoke flow_create_task from your MCP agent to monitor results here.'}
-                </p>
-              </div>
-            )}
           </div>
 
-          {taskAssets.length > 1 && (
-            <div className="output-strip" role="tablist" aria-label="Task outputs">
-              {taskAssets.map((asset, index) => (
-                <button
-                  key={asset.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={index === safeAssetIndex}
-                  className={`output-thumb-btn${index === safeAssetIndex ? ' active' : ''}`}
-                  onClick={() => setSelectedAssetIndex(index)}
+          <label className="field">
+            <div className="field-head">
+              <span className="field-label">{tr(lang, 'promptLabel')}</span>
+              <span className="meta-text">{prompt.length} / 4000</span>
+            </div>
+            <textarea
+              className="textarea"
+              maxLength={4000}
+              value={prompt}
+              onChange={(e) => setPrompt(e.target.value)}
+              onKeyDown={(e) => {
+                if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                  e.preventDefault();
+                  void submitPrompt();
+                }
+              }}
+              placeholder={tr(lang, 'promptPlaceholder')}
+              required
+            />
+          </label>
+
+          {!prompt.trim() && (
+            <div className="field">
+              <span className="field-label">{tr(lang, 'starterTitle')}</span>
+              <div className="starter-list">
+                {starters.map((sample, idx) => (
+                  <button
+                    key={idx}
+                    type="button"
+                    className="starter-item"
+                    title={sample}
+                    onClick={() => setPrompt(sample)}
+                  >
+                    {sample}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {workflow === 'frames_to_video' && (
+            <div className="upload-grid">
+              {(
+                [
+                  ['start', tr(lang, 'startFrame'), startFrame, onSetStartFrame, startInputRef],
+                  ['end', tr(lang, 'endFrame'), endFrame, onSetEndFrame, endInputRef],
+                ] as const
+              ).map(([slot, label, frame, setter, inputRef]) => (
+                <div
+                  key={slot}
+                  className={`dropzone${dragTarget === slot ? ' dragging' : ''}`}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setDragTarget(slot);
+                  }}
+                  onDragLeave={() => setDragTarget((prev) => (prev === slot ? null : prev))}
+                  onDrop={(e) => handleDrop(e, slot)}
                 >
-                  {asset.kind === 'video' ? (
-                    <video muted preload="metadata" src={api.withTokenQuery(asset.fileUrl)} />
+                  <span className="field-label">{label}</span>
+                  {frame ? (
+                    <>
+                      <img src={frame.previewUrl} alt={frame.fileName} className="upload-thumb" />
+                      <div className="upload-actions">
+                        <span className="meta-text" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {frame.fileName}
+                        </span>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-icon"
+                          onClick={() => setter(null)}
+                          aria-label="Remove frame"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
+                    </>
                   ) : (
-                    <img src={api.withTokenQuery(asset.fileUrl)} alt={`Output ${index + 1}`} />
+                    <button
+                      type="button"
+                      className="dropzone-trigger"
+                      disabled={uploadingSlot === slot}
+                      onClick={() => inputRef.current?.click()}
+                    >
+                      <Upload size={16} />
+                      <span>{uploadingSlot === slot ? tr(lang, 'uploading') : tr(lang, 'dropOrClick')}</span>
+                    </button>
                   )}
-                  <span>
-                    {index + 1} / {taskAssets.length}
-                  </span>
-                </button>
+                  <input
+                    ref={inputRef}
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    hidden
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (file) void handleFileUpload(file, slot);
+                      e.target.value = '';
+                    }}
+                  />
+                </div>
               ))}
             </div>
           )}
 
-          {selectedTask && (
-            <div className="monitor-meta">
-              <div style={{ minWidth: 0, flex: 1 }}>
-                <h3 style={{ marginBottom: 4 }}>{selectedTask.prompt}</h3>
-                <p className="meta-text">
-                  {selectedTask.workflow.replace(/_/g, ' ')} · {selectedTask.options.aspectRatio ?? '16:9'} ·{' '}
-                  {selectedTask.options.model ?? 'auto'} · status {selectedTask.status.replace(/_/g, ' ')}
-                  {taskAssets.length > 1 ? ` · output ${safeAssetIndex + 1} of ${taskAssets.length}` : ''}
-                  {previewAsset ? ` · ${formatBytes(previewAsset.bytes)} (${previewAsset.capturedVia})` : ''}
-                </p>
-                {selectedTask.error && (
-                  <p className="meta-text" style={{ color: 'var(--err)', marginTop: 6 }}>
-                    {selectedTask.error.code}: {selectedTask.error.message}
-                  </p>
-                )}
-                {selectedTask.actionRequired && (
-                  <p className="meta-text" style={{ color: 'var(--warn)', marginTop: 6 }}>
-                    {selectedTask.actionRequired.message}
-                  </p>
-                )}
+          {workflow === 'ingredients_to_video' && (
+            <div
+              className={`dropzone${dragTarget === 'ingredient' ? ' dragging' : ''}`}
+              onDragOver={(e) => {
+                e.preventDefault();
+                setDragTarget('ingredient');
+              }}
+              onDragLeave={() => setDragTarget((prev) => (prev === 'ingredient' ? null : prev))}
+              onDrop={(e) => handleDrop(e, 'ingredient')}
+            >
+              <div className="field-head">
+                <span className="field-label">{tr(lang, 'ingredientsLabel')}</span>
+                <span className="meta-text">{ingredients.length} / 4</span>
               </div>
-
-              <div className="inline-actions">
-                {selectedTask.status === 'needs_user_action' && (
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    disabled={busyTaskAction !== null}
-                    onClick={() => void handleResume(selectedTask.id)}
-                  >
-                    <RotateCcw size={15} />
-                    Resume task
-                  </button>
-                )}
-                {(selectedTask.status === 'queued' ||
-                  selectedTask.status === 'running' ||
-                  selectedTask.status === 'downloading' ||
-                  selectedTask.status === 'needs_user_action') && (
-                  <button
-                    type="button"
-                    className="btn btn-danger"
-                    disabled={busyTaskAction !== null}
-                    onClick={() => void handleCancel(selectedTask.id)}
-                  >
-                    <Square size={14} />
-                    Cancel
-                  </button>
-                )}
-                {isTerminalTask && (
-                  <>
+              <div className="ingredient-list">
+                {ingredients.map((item, idx) => (
+                  <div key={`${item.filePath}-${idx}`} className="ingredient-row">
+                    <img src={item.previewUrl} alt={item.fileName} />
+                    <span className="meta-text" style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {item.fileName}
+                    </span>
                     <button
                       type="button"
-                      className="btn"
-                      disabled={busyTaskAction !== null}
-                      onClick={() => void handleRetry(selectedTask.id)}
+                      className="btn btn-ghost btn-icon"
+                      onClick={() => onSetIngredients(ingredients.filter((_, i) => i !== idx))}
+                      aria-label="Remove ingredient"
                     >
-                      <RefreshCw size={14} />
-                      Retry
+                      <Trash2 size={14} />
                     </button>
-                    <button
-                      type="button"
-                      className="btn"
-                      onClick={() => handleLoadTaskIntoComposer(selectedTask)}
-                    >
-                      <CopyPlus size={14} />
-                      Reuse prompt
-                    </button>
-                  </>
-                )}
-                {previewAsset && (
-                  <>
-                    {previewAsset.kind === 'image' && (
-                      <>
-                        <button
-                          type="button"
-                          className="btn"
-                          onClick={() => onUseAsStartFrame(previewAsset)}
-                        >
-                          <Film size={14} />
-                          Start frame
-                        </button>
-                        <button
-                          type="button"
-                          className="btn"
-                          onClick={() => onAddAsIngredient(previewAsset)}
-                        >
-                          <ImagePlus size={14} />
-                          Ingredient
-                        </button>
-                      </>
-                    )}
-                    {desktop && (
-                      <button
-                        type="button"
-                        className="btn"
-                        onClick={() =>
-                          void desktop.revealAsset(previewAsset.id).catch((err) => {
-                            setFeedback({
-                              kind: 'error',
-                              text: err instanceof Error ? err.message : String(err),
-                            });
-                          })
-                        }
-                      >
-                        <FolderOpen size={15} />
-                        Show in Explorer
-                      </button>
-                    )}
-                    <a
-                      className="btn"
-                      href={api.withTokenQuery(previewAsset.fileUrl)}
-                      download={previewAsset.fileName}
-                    >
-                      <Download size={15} />
-                      Download
-                    </a>
-                  </>
-                )}
-                {isTerminalTask && (
-                  <button
-                    type="button"
-                    className="btn btn-danger"
-                    disabled={busyTaskAction !== null}
-                    onClick={() => void handleDelete(selectedTask)}
-                  >
-                    <Trash2 size={14} />
-                    Delete
-                  </button>
-                )}
-              </div>
-            </div>
-          )}
-
-          {selectedTask && selectedTask.logs.length > 0 && (
-            <div className="log-drawer">
-              <div className="section-header" style={{ marginBottom: 8 }}>
-                <h3>Execution log</h3>
-                <span className="meta-text">{selectedTask.logs.length} entries</span>
-              </div>
-              <div className="log-list">
-                {selectedTask.logs.map((entry, idx) => (
-                  <div key={`${entry.ts}-${idx}`} className={`log-line ${entry.level}`}>
-                    <span>{formatTime(entry.ts)}</span>
-                    <span>{entry.step}</span>
-                    <span>{entry.message}</span>
                   </div>
                 ))}
+                {ingredients.length < 4 && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={uploadingSlot === 'ingredient'}
+                    onClick={() => ingredientInputRef.current?.click()}
+                  >
+                    <ImagePlus size={14} />
+                    {uploadingSlot === 'ingredient' ? tr(lang, 'uploading') : tr(lang, 'addIngredient')}
+                  </button>
+                )}
               </div>
+              <input
+                ref={ingredientInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                hidden
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) void handleFileUpload(file, 'ingredient');
+                  e.target.value = '';
+                }}
+              />
             </div>
           )}
-        </section>
 
-        <section className="panel">
-          <div className="panel-section" style={{ paddingBottom: 12 }}>
-            <div className="section-header" style={{ marginBottom: 0 }}>
-              <h2>Task queue</h2>
-              <span className="meta-text">{tasks.length} tracked</span>
+          <div className="row-2">
+            <label className="field">
+              <span className="field-label">
+                {workflow === 'create_image' ? tr(lang, 'imageModel') : tr(lang, 'videoModel')}
+              </span>
+              <select
+                className="select"
+                value={model}
+                onChange={(e) => setModel(e.target.value as FlowModel)}
+              >
+                {allowedModels.map((m) => (
+                  <option key={m} value={m}>
+                    {m === 'auto' && lang === 'zh' ? '自动 · Flow 默认' : MODEL_LABELS[m]}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="field">
+              <span className="field-label">{tr(lang, 'outputsLabel')}</span>
+              <select
+                className="select"
+                value={outputCount}
+                onChange={(e) => setOutputCount(Number(e.target.value))}
+              >
+                {[1, 2, 3, 4].map((n) => (
+                  <option key={n} value={n}>
+                    {n} {n === 1 ? tr(lang, 'outputUnit') : tr(lang, 'outputsUnit')}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+
+          <div className="field">
+            <span className="field-label">{tr(lang, 'aspectRatio')}</span>
+            <div className="segmented segmented-3" role="tablist" aria-label={tr(lang, 'aspectRatio')}>
+              {RATIOS.map((r) => (
+                <button
+                  key={r}
+                  type="button"
+                  role="tab"
+                  aria-selected={aspectRatio === r}
+                  className={`segmented-item${aspectRatio === r ? ' active' : ''}`}
+                  onClick={() => setAspectRatio(r)}
+                >
+                  <span className={`ratio-box r-${r.replace(':', '-')}`} aria-hidden="true" />
+                  <span>{r}</span>
+                </button>
+              ))}
             </div>
           </div>
 
-          {tasks.length === 0 ? (
-            <div className="panel-section">
-              <p className="meta-text">No Flow generations recorded yet.</p>
-            </div>
-          ) : (
-            <>
-              <div style={{ overflowX: 'auto' }}>
-                <table className="task-table">
-                  <thead>
-                    <tr>
-                      <th>Status</th>
-                      <th>Workflow</th>
-                      <th>Prompt</th>
-                      <th>Updated</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {tasks.map((task) => (
-                      <tr
-                        key={task.id}
-                        className={selectedTask?.id === task.id ? 'selected' : ''}
-                        onClick={() => onSelectTask(task.id)}
-                      >
-                        <td>
-                          <span className={`status-text ${task.status}`}>
-                            {task.status.replace(/_/g, ' ')}
-                          </span>
-                        </td>
-                        <td style={{ whiteSpace: 'nowrap' }}>
-                          {task.workflow.replace(/_/g, ' ')}
-                          {task.assets.length > 1 ? ` (${task.assets.length})` : ''}
-                        </td>
-                        <td className="prompt-cell" title={task.prompt}>
-                          {task.prompt}
-                        </td>
-                        <td style={{ whiteSpace: 'nowrap' }} className="meta-text">
-                          {formatTime(task.updatedAt)}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+          <div>
+            <button
+              type="button"
+              className="disclosure-btn"
+              onClick={() => setShowAdvanced((v) => !v)}
+              aria-expanded={showAdvanced}
+            >
+              <span>{tr(lang, 'advancedOptions')}</span>
+              {showAdvanced ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+            </button>
+            {showAdvanced && (
+              <div className="form-stack" style={{ marginTop: 10 }}>
+                <label className="field">
+                  <span className="field-label">{tr(lang, 'projectUrlLabel')}</span>
+                  <input
+                    type="url"
+                    className="input"
+                    value={projectUrl}
+                    onChange={(e) => setProjectUrl(e.target.value)}
+                    placeholder="https://flow.google.com/project/..."
+                  />
+                </label>
+                <label className="field">
+                  <span className="field-label">{tr(lang, 'timeoutLabel')}</span>
+                  <input
+                    type="number"
+                    className="input"
+                    min={30}
+                    max={1800}
+                    value={timeoutSec}
+                    onChange={(e) => setTimeoutSec(Number(e.target.value))}
+                  />
+                </label>
               </div>
-              {hasMoreTasks && (
-                <div className="load-more-row">
-                  <button type="button" className="btn" onClick={onLoadMoreTasks}>
-                    Load more tasks
-                  </button>
-                </div>
-              )}
-            </>
+            )}
+          </div>
+
+          {feedback && (
+            <p
+              className="meta-text"
+              style={{ color: feedback.kind === 'error' ? 'var(--err)' : 'var(--accent)' }}
+            >
+              {feedback.text}
+            </p>
           )}
-        </section>
-      </div>
+
+          <div className="field" style={{ gap: 6 }}>
+            <button type="submit" className="btn btn-primary" style={{ height: 40 }} disabled={submitting}>
+              <Play size={15} />
+              {submitting ? tr(lang, 'submittingCta') : tr(lang, 'generateCta')}
+            </button>
+            <span className="meta-text" style={{ textAlign: 'center' }}>
+              {tr(lang, 'promptHint')}
+            </span>
+          </div>
+        </form>
+      </aside>
+
+      <section className="stage-column">
+        <div className="stage-monitor-wrap">
+          <div className="monitor-frame">
+            <div className="monitor-stage">
+              {previewAsset ? (
+                previewAsset.kind === 'video' ? (
+                  <video
+                    key={previewAsset.id}
+                    controls
+                    playsInline
+                    preload="metadata"
+                    src={api.withTokenQuery(previewAsset.fileUrl)}
+                  />
+                ) : (
+                  <img
+                    key={previewAsset.id}
+                    src={api.withTokenQuery(previewAsset.fileUrl)}
+                    alt={selectedTask?.prompt ?? previewAsset.fileName}
+                  />
+                )
+              ) : selectedTask?.actionRequired?.screenshotUrl ? (
+                <img
+                  src={api.withTokenQuery(selectedTask.actionRequired.screenshotUrl)}
+                  alt="Browser verification view"
+                />
+              ) : isSelectedActive && selectedTask ? (
+                <>
+                  <div className="viewfinder-corners" aria-hidden="true">
+                    <span /><span /><span /><span />
+                  </div>
+                  <div className="monitor-empty">
+                    <h3>
+                      {selectedTask.status === 'queued'
+                        ? tr(lang, 'queuedTitle')
+                        : selectedTask.status === 'downloading'
+                          ? tr(lang, 'downloadingTitle')
+                          : tr(lang, 'generatingTitle')}
+                    </h3>
+                    <p>{selectedTask.progressMessage || selectedTask.prompt}</p>
+                    <div className="progress-track">
+                      <div className="progress-fill" />
+                    </div>
+                    <p className="mono">
+                      {tr(lang, 'elapsed')} {formatElapsed(selectedTask.createdAt, nowMs)}
+                    </p>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="viewfinder-corners" aria-hidden="true">
+                    <span /><span /><span /><span />
+                  </div>
+                  <div className="monitor-empty">
+                    <Film size={28} style={{ color: 'var(--accent)', opacity: 0.85 }} />
+                    <h3>{tr(lang, 'emptyMonitorTitle')}</h3>
+                    <p>{browserRunning ? tr(lang, 'emptyMonitorReady') : tr(lang, 'emptyMonitorStopped')}</p>
+                    {!browserRunning && (
+                      <>
+                        <div className="onboarding-steps">
+                          <span>{tr(lang, 'stepLaunch')}</span>
+                          <span>{tr(lang, 'stepGenerate')}</span>
+                        </div>
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          style={{ marginTop: 8 }}
+                          disabled={busyBrowser}
+                          onClick={onLaunchBrowser}
+                        >
+                          <Power size={14} />
+                          {busyBrowser ? tr(lang, 'working') : tr(lang, 'launchBrowser')}
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
+
+            {taskAssets.length > 1 && (
+              <div className="output-strip" role="tablist" aria-label="Task outputs">
+                {taskAssets.map((asset, index) => (
+                  <button
+                    key={asset.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={index === safeAssetIndex}
+                    className={`output-thumb-btn${index === safeAssetIndex ? ' active' : ''}`}
+                    onClick={() => setSelectedAssetIndex(index)}
+                  >
+                    {asset.kind === 'video' ? (
+                      <video muted preload="metadata" src={api.withTokenQuery(asset.fileUrl)} />
+                    ) : (
+                      <img src={api.withTokenQuery(asset.fileUrl)} alt={`Output ${index + 1}`} />
+                    )}
+                    <span>
+                      {index + 1} / {taskAssets.length}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {selectedTask && (
+              <div className="monitor-meta">
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <h3 style={{ marginBottom: 4 }}>{selectedTask.prompt}</h3>
+                  <p className="meta-text">
+                    {selectedTask.workflow.replace(/_/g, ' ')} · {selectedTask.options.aspectRatio} ·{' '}
+                    {MODEL_LABELS[selectedTask.options.model] ?? selectedTask.options.model} ·{' '}
+                    {selectedTask.status.replace(/_/g, ' ')}
+                    {taskAssets.length > 1 ? ` · ${safeAssetIndex + 1}/${taskAssets.length}` : ''}
+                    {previewAsset ? ` · ${formatBytes(previewAsset.bytes)}` : ''}
+                  </p>
+                  {selectedTask.error && (
+                    <p className="meta-text" style={{ color: 'var(--err)', marginTop: 6 }}>
+                      {selectedTask.error.code}: {selectedTask.error.message}
+                    </p>
+                  )}
+                  {selectedTask.actionRequired && (
+                    <p className="meta-text" style={{ color: 'var(--warn)', marginTop: 6 }}>
+                      {selectedTask.actionRequired.message}
+                    </p>
+                  )}
+                </div>
+
+                <div className="inline-actions">
+                  {selectedTask.status === 'needs_user_action' && (
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      disabled={busyTaskAction !== null}
+                      onClick={() => void handleResume(selectedTask.id)}
+                    >
+                      <RotateCcw size={14} />
+                      {tr(lang, 'resumeAfterVerify')}
+                    </button>
+                  )}
+                  {(selectedTask.status === 'queued' ||
+                    selectedTask.status === 'running' ||
+                    selectedTask.status === 'downloading' ||
+                    selectedTask.status === 'needs_user_action') && (
+                    <button
+                      type="button"
+                      className="btn btn-danger btn-sm"
+                      disabled={busyTaskAction !== null}
+                      onClick={() => void handleCancel(selectedTask.id)}
+                    >
+                      <Square size={13} />
+                      {tr(lang, 'cancelBtn')}
+                    </button>
+                  )}
+                  {isTerminalTask && (
+                    <>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={busyTaskAction !== null}
+                        onClick={() => void handleRetry(selectedTask.id)}
+                      >
+                        <RefreshCw size={13} />
+                        {tr(lang, 'retry')}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => handleLoadTaskIntoComposer(selectedTask)}
+                      >
+                        <CopyPlus size={13} />
+                        {tr(lang, 'reusePrompt')}
+                      </button>
+                    </>
+                  )}
+                  {previewAsset && (
+                    <>
+                      {previewAsset.kind === 'image' && (
+                        <>
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={() => onUseAsStartFrame(previewAsset)}
+                          >
+                            <Film size={13} />
+                            {tr(lang, 'useStartFrame')}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={() => onAddAsIngredient(previewAsset)}
+                          >
+                            <ImagePlus size={13} />
+                            {tr(lang, 'useIngredient')}
+                          </button>
+                        </>
+                      )}
+                      {desktop && (
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() =>
+                            void desktop.revealAsset(previewAsset.id).catch((err) => {
+                              setFeedback({
+                                kind: 'error',
+                                text: err instanceof Error ? err.message : String(err),
+                              });
+                            })
+                          }
+                        >
+                          <FolderOpen size={13} />
+                          {tr(lang, 'showInExplorer')}
+                        </button>
+                      )}
+                      <a
+                        className="btn btn-sm"
+                        href={api.withTokenQuery(previewAsset.fileUrl)}
+                        download={previewAsset.fileName}
+                      >
+                        <Download size={13} />
+                        {tr(lang, 'download')}
+                      </a>
+                    </>
+                  )}
+                  {isTerminalTask && (
+                    <button
+                      type="button"
+                      className="btn btn-danger btn-sm"
+                      disabled={busyTaskAction !== null}
+                      onClick={() => void handleDelete(selectedTask)}
+                    >
+                      <Trash2 size={13} />
+                      {tr(lang, 'deleteBtn')}
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {selectedTask && selectedTask.logs.length > 0 && (
+              <div className="log-drawer">
+                <button
+                  type="button"
+                  className="disclosure-btn"
+                  style={{ padding: 0 }}
+                  onClick={() => setLogsExpanded((v) => !v)}
+                  aria-expanded={logsExpanded}
+                >
+                  <span>
+                    {tr(lang, 'executionLog')} · {selectedTask.logs.length} {tr(lang, 'entriesUnit')}
+                  </span>
+                  {logsExpanded ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+                </button>
+                {logsExpanded && (
+                  <div className="log-list">
+                    {selectedTask.logs.map((entry, idx) => (
+                      <div key={`${entry.ts}-${idx}`} className={`log-line ${entry.level}`}>
+                        <span>{formatTime(entry.ts)}</span>
+                        <span>{entry.step}</span>
+                        <span>{entry.message}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div className="queue-section">
+          <div className="section-header" style={{ marginBottom: 0 }}>
+            <div className="inline-actions" style={{ gap: 10 }}>
+              <h2>{tr(lang, 'taskQueue')}</h2>
+              <span className="meta-text">
+                {filteredTasks.length} {tr(lang, 'trackedUnit')}
+              </span>
+            </div>
+
+            <div className="segmented" role="tablist" aria-label="Task filter" style={{ width: 280 }}>
+              {(
+                [
+                  ['all', tr(lang, 'filterAll')],
+                  ['active', tr(lang, 'filterActive')],
+                  ['done', tr(lang, 'filterDone')],
+                  ['failed', tr(lang, 'filterFailed')],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  role="tab"
+                  aria-selected={queueFilter === key}
+                  className={`segmented-item${queueFilter === key ? ' active' : ''}`}
+                  onClick={() => setQueueFilter(key)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="panel">
+            {filteredTasks.length === 0 ? (
+              <div className="panel-section">
+                <p className="meta-text">{tr(lang, 'noTasksYet')}</p>
+              </div>
+            ) : (
+              <>
+                <div style={{ overflowX: 'auto' }}>
+                  <table className="task-table">
+                    <thead>
+                      <tr>
+                        <th style={{ width: 64 }} />
+                        <th>{tr(lang, 'colStatus')}</th>
+                        <th>{tr(lang, 'colWorkflow')}</th>
+                        <th>{tr(lang, 'colPrompt')}</th>
+                        <th>{tr(lang, 'colUpdated')}</th>
+                        <th style={{ width: 84 }} />
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredTasks.map((task) => {
+                        const thumb = task.assets[0];
+                        const terminal = ['succeeded', 'failed', 'canceled'].includes(task.status);
+                        return (
+                          <tr
+                            key={task.id}
+                            className={selectedTask?.id === task.id ? 'selected' : ''}
+                            onClick={() => onSelectTask(task.id)}
+                          >
+                            <td>
+                              {thumb ? (
+                                thumb.kind === 'video' ? (
+                                  <video
+                                    className="task-thumb"
+                                    muted
+                                    preload="metadata"
+                                    src={api.withTokenQuery(thumb.fileUrl)}
+                                  />
+                                ) : (
+                                  <img
+                                    className="task-thumb"
+                                    src={api.withTokenQuery(thumb.fileUrl)}
+                                    alt=""
+                                    loading="lazy"
+                                  />
+                                )
+                              ) : (
+                                <div className="task-thumb-placeholder">
+                                  {task.workflow === 'create_image' ? <ImageIcon size={14} /> : <Film size={14} />}
+                                </div>
+                              )}
+                            </td>
+                            <td>
+                              <span className={`status-text ${task.status}`}>
+                                {task.status.replace(/_/g, ' ')}
+                              </span>
+                            </td>
+                            <td style={{ whiteSpace: 'nowrap' }} className="meta-text">
+                              {task.workflow.replace(/_/g, ' ')}
+                              {task.assets.length > 1 ? ` · ${task.assets.length}` : ''}
+                            </td>
+                            <td className="prompt-cell" title={task.prompt}>
+                              {task.prompt}
+                            </td>
+                            <td style={{ whiteSpace: 'nowrap' }} className="meta-text">
+                              {formatTime(task.updatedAt)}
+                            </td>
+                            <td>
+                              {terminal && (
+                                <div
+                                  className="row-actions"
+                                  onClick={(e) => e.stopPropagation()}
+                                >
+                                  <button
+                                    type="button"
+                                    className="btn btn-ghost btn-icon"
+                                    title={tr(lang, 'retry')}
+                                    aria-label={tr(lang, 'retry')}
+                                    onClick={() => void handleRetry(task.id)}
+                                  >
+                                    <RefreshCw size={14} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn btn-ghost btn-icon"
+                                    title={tr(lang, 'deleteBtn')}
+                                    aria-label={tr(lang, 'deleteBtn')}
+                                    onClick={() => void handleDelete(task)}
+                                  >
+                                    <Trash2 size={14} />
+                                  </button>
+                                </div>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+                {hasMoreTasks && queueFilter === 'all' && (
+                  <div className="load-more-row">
+                    <button type="button" className="btn btn-sm" onClick={onLoadMoreTasks}>
+                      {tr(lang, 'loadMoreTasks')}
+                    </button>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+      </section>
     </div>
   );
 }

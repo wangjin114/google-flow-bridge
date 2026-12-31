@@ -1,5 +1,6 @@
 import { once } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 import path from 'node:path';
 import type { TestContext } from 'node:test';
@@ -16,12 +17,12 @@ export const png = Buffer.from('89504e470d0a1a0a010203', 'hex');
 export const mp4 = Buffer.from('00000018667479706d70343200000000', 'hex');
 export const input = { prompt: 'sunset', workflow: 'text_to_video' };
 export function tempConfig() {
-  const dir = mkdtempSync(path.resolve(import.meta.dirname, '../.test-'));
+  const dir = mkdtempSync(path.join(tmpdir(), 'flow-test-'));
   return { ...resolveConfig({ FLOW_DATA_DIR: dir }), port: 0, webDistDir: path.join(dir, 'web') };
 }
 export function cleanup(config: ReturnType<typeof tempConfig>) {
-  const dir = config.dataDir;
-  if (path.dirname(dir) !== path.resolve(import.meta.dirname, '..') || !/^\.test-[\w-]{6}$/.test(path.basename(dir)))
+  const dir = path.resolve(config.dataDir);
+  if (path.dirname(dir) !== path.resolve(tmpdir()) || !/^flow-test-[\w-]{6}$/.test(path.basename(dir)))
     throw new Error('Unexpected test directory');
   rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
 }

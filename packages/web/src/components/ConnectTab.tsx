@@ -8,14 +8,16 @@ import {
   type DesktopStatusPayload,
   type DesktopUpdateCheckResult,
 } from '../desktop.ts';
+import { tr, type Locale } from '../i18n.ts';
 
 interface ConnectTabProps {
   api: FlowApiClient;
+  lang: Locale;
 }
 
 type ClientTab = 't3' | 'claude' | 'codex' | 'cli';
 
-export function ConnectTab({ api }: ConnectTabProps) {
+export function ConnectTab({ api, lang }: ConnectTabProps) {
   const [mcpConfig, setMcpConfig] = useState<McpConfigResponse | null>(null);
   const [activeTab, setActiveTab] = useState<ClientTab>('t3');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -67,7 +69,11 @@ export function ConnectTab({ api }: ConnectTabProps) {
   async function handleRestartService() {
     if (!desktop) return;
     const isExternal = desktopStatus?.daemonOwner === 'external';
-    if (isExternal && !window.confirm('The local daemon was started externally (for example by MCP or CLI). Restart it anyway?')) {
+    const confirmMsg =
+      lang === 'zh'
+        ? '当前本地服务由外部进程启动，确定重启吗？'
+        : 'The local daemon was started externally. Restart it anyway?';
+    if (isExternal && !window.confirm(confirmMsg)) {
       return;
     }
     setRestarting(true);
@@ -75,7 +81,10 @@ export function ConnectTab({ api }: ConnectTabProps) {
     try {
       const next = await desktop.restartDaemon(isExternal);
       setDesktopStatus(next);
-      setDesktopMessage({ kind: 'info', text: 'Local Flow service restarted.' });
+      setDesktopMessage({
+        kind: 'info',
+        text: lang === 'zh' ? '本地 Flow 服务已重启。' : 'Local Flow service restarted.',
+      });
     } catch (err) {
       setDesktopMessage({ kind: 'error', text: err instanceof Error ? err.message : String(err) });
     } finally {
@@ -95,12 +104,18 @@ export function ConnectTab({ api }: ConnectTabProps) {
       } else if (result.updateAvailable && result.latestVersion) {
         setDesktopMessage({
           kind: 'info',
-          text: `Version v${result.latestVersion} is available (currently v${result.currentVersion}).`,
+          text:
+            lang === 'zh'
+              ? `发现新版本 v${result.latestVersion}，当前为 v${result.currentVersion}。`
+              : `Version v${result.latestVersion} is available (currently v${result.currentVersion}).`,
         });
       } else {
         setDesktopMessage({
           kind: 'info',
-          text: `Flow Studio v${result.currentVersion} is up to date.`,
+          text:
+            lang === 'zh'
+              ? `当前 Flow Studio v${result.currentVersion} 已是最新版本。`
+              : `Flow Studio v${result.currentVersion} is up to date.`,
         });
       }
     } catch (err) {
@@ -150,9 +165,9 @@ export function ConnectTab({ api }: ConnectTabProps) {
         <div className="panel-section">
           <div className="section-header">
             <div>
-              <h2>MCP server and CLI</h2>
-              <p className="meta-text">
-                Call Google Flow directly from T3 Code, Antigravity, Claude Code, or Codex through stdio MCP.
+              <h2>{tr(lang, 'mcpTitle')}</h2>
+              <p className="meta-text" style={{ marginTop: 4 }}>
+                {tr(lang, 'mcpSubtitle')}
               </p>
             </div>
           </div>
@@ -189,12 +204,12 @@ export function ConnectTab({ api }: ConnectTabProps) {
               <div className="inline-actions" style={{ marginTop: 12 }}>
                 <button
                   type="button"
-                  className="btn btn-primary"
+                  className="btn btn-primary btn-sm"
                   disabled={!activeSnippet}
                   onClick={() => void copyText('snippet', activeSnippet)}
                 >
-                  {copiedKey === 'snippet' ? <Check size={15} /> : <Copy size={15} />}
-                  {copiedKey === 'snippet' ? 'Copied config' : 'Copy snippet'}
+                  {copiedKey === 'snippet' ? <Check size={14} /> : <Copy size={14} />}
+                  {copiedKey === 'snippet' ? tr(lang, 'copied') : tr(lang, 'copySnippet')}
                 </button>
               </div>
             </>
@@ -206,62 +221,78 @@ export function ConnectTab({ api }: ConnectTabProps) {
         <div className="panel-section">
           <div className="section-header">
             <div>
-              <h2>Browser companion extension</h2>
-              <p className="meta-text">
-                Load the unpacked Manifest V3 extension in Edge or Chrome to submit prompts and detect your active Flow project tab.
+              <h2>{tr(lang, 'extTitle')}</h2>
+              <p className="meta-text" style={{ marginTop: 4 }}>
+                {tr(lang, 'extSubtitle')}
               </p>
             </div>
           </div>
 
           <div className="form-stack">
             <div>
-              <span className="field-label">Daemon endpoint</span>
+              <span className="field-label">{tr(lang, 'daemonEndpoint')}</span>
               <p className="mono" style={{ margin: '4px 0 0' }}>
                 {mcpConfig?.daemonUrl ?? 'http://127.0.0.1:9345'}
               </p>
             </div>
 
             <div>
-              <span className="field-label">Local data directory</span>
+              <span className="field-label">{tr(lang, 'dataDirectory')}</span>
               <p className="mono" style={{ margin: '4px 0 0' }}>
                 {mcpConfig?.dataDir ?? '~/.google-flow-bridge'}
               </p>
             </div>
 
             <div>
-              <span className="field-label">Install steps</span>
-              <p className="meta-text" style={{ marginTop: 4 }}>
-                1. Open edge://extensions or chrome://extensions and enable Developer mode.
-              </p>
-              <p className="meta-text" style={{ marginTop: 4 }}>
-                2. Click Load unpacked and select {desktop ? 'the bundled extension folder below.' : 'the packages/extension folder in this repository.'}
-              </p>
-              <p className="meta-text" style={{ marginTop: 4 }}>
-                3. Open the extension popup, click Config, and paste the bearer token below.
-              </p>
+              <span className="field-label">{lang === 'zh' ? '安装步骤' : 'Install steps'}</span>
+              {lang === 'zh' ? (
+                <>
+                  <p className="meta-text" style={{ marginTop: 4 }}>
+                    1. 打开 edge://extensions 或 chrome://extensions 并开启开发人员模式。
+                  </p>
+                  <p className="meta-text" style={{ marginTop: 4 }}>
+                    2. 点击加载解压缩的扩展，选择{desktop ? '下方软件内置的扩展目录。' : '仓库中的 packages/extension 目录。'}
+                  </p>
+                  <p className="meta-text" style={{ marginTop: 4 }}>
+                    3. 打开扩展弹窗进入 Config，粘贴下方访问令牌即可连接。
+                  </p>
+                </>
+              ) : (
+                <>
+                  <p className="meta-text" style={{ marginTop: 4 }}>
+                    1. Open edge://extensions or chrome://extensions and enable Developer mode.
+                  </p>
+                  <p className="meta-text" style={{ marginTop: 4 }}>
+                    2. Click Load unpacked and select {desktop ? 'the bundled extension folder below.' : 'the packages/extension folder in this repository.'}
+                  </p>
+                  <p className="meta-text" style={{ marginTop: 4 }}>
+                    3. Open the extension popup, click Config, and paste the bearer token below.
+                  </p>
+                </>
+              )}
             </div>
 
             <div className="inline-actions">
               <button
                 type="button"
-                className="btn btn-primary"
+                className="btn btn-primary btn-sm"
                 onClick={() => void copyText('token', api.getToken())}
               >
-                {copiedKey === 'token' ? <Check size={15} /> : <Copy size={15} />}
-                {copiedKey === 'token' ? 'Token copied' : 'Copy extension bearer token'}
+                {copiedKey === 'token' ? <Check size={14} /> : <Copy size={14} />}
+                {copiedKey === 'token' ? tr(lang, 'tokenCopied') : tr(lang, 'copyToken')}
               </button>
               {desktop && (
                 <button
                   type="button"
-                  className="btn"
+                  className="btn btn-sm"
                   onClick={() =>
                     void desktop.openExtensionFolder().catch((err) => {
                       setDesktopMessage({ kind: 'error', text: err instanceof Error ? err.message : String(err) });
                     })
                   }
                 >
-                  <FolderOpen size={15} />
-                  Open extension folder
+                  <FolderOpen size={14} />
+                  {tr(lang, 'openExtFolder')}
                 </button>
               )}
             </div>
@@ -275,56 +306,57 @@ export function ConnectTab({ api }: ConnectTabProps) {
             <div className="section-header">
               <div>
                 <h2 style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <Monitor size={18} />
-                  Desktop app settings
+                  <Monitor size={17} />
+                  {tr(lang, 'desktopSettings')} · v{desktopStatus?.appVersion ?? '0.2.0'}
                 </h2>
-                <p className="meta-text">
-                  Flow Studio v{desktopStatus?.appVersion ?? '0.2.0'} shares the local service, browser login, and SQLite state with MCP and CLI.
+                <p className="meta-text" style={{ marginTop: 4 }}>
+                  {tr(lang, 'desktopSubtitle')}
                 </p>
               </div>
               <span className={`session-status ${desktopStatus?.daemonReady ? 'ready' : 'warn'}`}>
-                {desktopStatus?.daemonOwner === 'managed'
-                  ? 'Managed local service'
-                  : desktopStatus?.daemonOwner === 'external'
-                    ? 'Attached to external service'
-                    : 'Service connecting'}
+                <span className="status-dot" aria-hidden="true" />
+                <span>
+                  {desktopStatus?.daemonOwner === 'managed'
+                    ? tr(lang, 'serviceManaged')
+                    : desktopStatus?.daemonOwner === 'external'
+                      ? tr(lang, 'serviceExternal')
+                      : tr(lang, 'serviceConnecting')}
+                </span>
               </span>
             </div>
 
             <div className="form-stack">
-              <label
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 10,
-                  cursor: 'pointer',
-                  fontSize: 'var(--text-body)',
-                }}
-              >
-                <input
-                  type="checkbox"
-                  checked={desktopStatus?.closeToTray ?? true}
-                  onChange={(e) => void handleToggleTray(e.target.checked)}
-                />
-                <span>Minimize to system tray when closing window so active generations and MCP keep running</span>
-              </label>
+              <div className="row-2">
+                <div className="setting-row">
+                  <div>
+                    <h3 style={{ marginBottom: 2 }}>{tr(lang, 'closeToTrayLabel')}</h3>
+                    <p className="meta-text">{tr(lang, 'closeToTrayDesc')}</p>
+                  </div>
+                  <label className="toggle-switch">
+                    <input
+                      type="checkbox"
+                      checked={desktopStatus?.closeToTray ?? true}
+                      onChange={(e) => void handleToggleTray(e.target.checked)}
+                    />
+                    <span className="toggle-slider" />
+                  </label>
+                </div>
 
-              <label
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 10,
-                  cursor: 'pointer',
-                  fontSize: 'var(--text-body)',
-                }}
-              >
-                <input
-                  type="checkbox"
-                  checked={desktopStatus?.launchAtLogin ?? false}
-                  onChange={(e) => void handleToggleLaunchAtLogin(e.target.checked)}
-                />
-                <span>Start Flow Studio automatically when signing into Windows</span>
-              </label>
+                <div className="setting-row">
+                  <div>
+                    <h3 style={{ marginBottom: 2 }}>{tr(lang, 'launchAtLoginLabel')}</h3>
+                    <p className="meta-text">{tr(lang, 'launchAtLoginDesc')}</p>
+                  </div>
+                  <label className="toggle-switch">
+                    <input
+                      type="checkbox"
+                      checked={desktopStatus?.launchAtLogin ?? false}
+                      onChange={(e) => void handleToggleLaunchAtLogin(e.target.checked)}
+                    />
+                    <span className="toggle-slider" />
+                  </label>
+                </div>
+              </div>
 
               {desktopMessage && (
                 <p
@@ -336,49 +368,49 @@ export function ConnectTab({ api }: ConnectTabProps) {
               )}
 
               <div className="inline-actions">
-                <button type="button" className="btn" onClick={() => void desktop.openOutputsFolder()}>
-                  <FolderOpen size={15} />
-                  Open outputs folder
+                <button type="button" className="btn btn-sm" onClick={() => void desktop.openOutputsFolder()}>
+                  <FolderOpen size={14} />
+                  {tr(lang, 'openFolder')}
                 </button>
-                <button type="button" className="btn" onClick={() => void desktop.openDataFolder()}>
-                  <FolderOpen size={15} />
-                  Open data folder
+                <button type="button" className="btn btn-sm" onClick={() => void desktop.openDataFolder()}>
+                  <FolderOpen size={14} />
+                  {tr(lang, 'openDataFolder')}
                 </button>
                 <button
                   type="button"
-                  className="btn"
+                  className="btn btn-sm"
                   disabled={restarting}
                   onClick={() => void handleRestartService()}
                 >
-                  <RotateCw size={15} />
-                  {restarting ? 'Restarting...' : 'Restart local service'}
+                  <RotateCw size={14} />
+                  {restarting ? tr(lang, 'restarting') : tr(lang, 'restartService')}
                 </button>
                 <button
                   type="button"
-                  className="btn"
+                  className="btn btn-sm"
                   disabled={checkingUpdates}
                   onClick={() => void handleCheckUpdates()}
                 >
-                  <RefreshCw size={15} />
-                  {checkingUpdates ? 'Checking...' : 'Check for updates'}
+                  <RefreshCw size={14} />
+                  {checkingUpdates ? tr(lang, 'checking') : tr(lang, 'checkUpdates')}
                 </button>
                 {updateInfo?.updateAvailable && updateInfo.releaseUrl && (
                   <button
                     type="button"
-                    className="btn btn-primary"
+                    className="btn btn-primary btn-sm"
                     onClick={() => void desktop.openExternal(updateInfo.releaseUrl)}
                   >
-                    <ExternalLink size={15} />
-                    Download v{updateInfo.latestVersion}
+                    <ExternalLink size={14} />
+                    v{updateInfo.latestVersion}
                   </button>
                 )}
                 <button
                   type="button"
-                  className="btn"
+                  className="btn btn-sm"
                   onClick={() => (showLogs ? setShowLogs(false) : void handleLoadLogs())}
                 >
-                  <FileText size={15} />
-                  {showLogs ? 'Hide service logs' : 'View service logs'}
+                  <FileText size={14} />
+                  {showLogs ? tr(lang, 'hideLogs') : tr(lang, 'viewLogs')}
                 </button>
               </div>
 
@@ -386,27 +418,27 @@ export function ConnectTab({ api }: ConnectTabProps) {
                 <div className="form-stack" style={{ gap: 10 }}>
                   <div className="inline-actions">
                     <span className="meta-text mono">{logsPayload?.logFile ?? desktopStatus?.logFile ?? ''}</span>
-                    <button type="button" className="btn" onClick={() => void handleLoadLogs()}>
-                      <RefreshCw size={14} />
-                      Refresh
+                    <button type="button" className="btn btn-sm" onClick={() => void handleLoadLogs()}>
+                      <RefreshCw size={13} />
+                      {tr(lang, 'refresh')}
                     </button>
                     <button
                       type="button"
-                      className="btn"
+                      className="btn btn-sm"
                       onClick={() => void copyText('logs', (logsPayload?.lines ?? []).join('\n'))}
                     >
-                      {copiedKey === 'logs' ? <Check size={14} /> : <Copy size={14} />}
-                      {copiedKey === 'logs' ? 'Copied' : 'Copy logs'}
+                      {copiedKey === 'logs' ? <Check size={13} /> : <Copy size={13} />}
+                      {copiedKey === 'logs' ? tr(lang, 'copied') : tr(lang, 'copyLogs')}
                     </button>
-                    <button type="button" className="btn" onClick={() => void desktop.openLogFile()}>
-                      <FolderOpen size={14} />
-                      Open log file
+                    <button type="button" className="btn btn-sm" onClick={() => void desktop.openLogFile()}>
+                      <FolderOpen size={13} />
+                      {tr(lang, 'openLogFile')}
                     </button>
                   </div>
                   <pre className="log-viewer">
                     {logsPayload && logsPayload.lines.length > 0
                       ? logsPayload.lines.join('\n')
-                      : 'No bundled daemon log entries recorded in this session.'}
+                      : tr(lang, 'noLogsYet')}
                   </pre>
                 </div>
               )}

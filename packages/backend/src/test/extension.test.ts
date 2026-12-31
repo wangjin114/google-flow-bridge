@@ -22,12 +22,17 @@ test('extension popup checks the active project again before queueing', { timeou
   let executablePath: string;
   try { executablePath = discoverBrowser('auto'); }
   catch { return t.skip('No local Chrome or Edge available'); }
-  const browser = await chromium.launch({ executablePath, headless: true });
+  const browser = await chromium.launch({
+    executablePath,
+    headless: true,
+    args: ['--disable-background-networking', '--disable-sync', '--no-first-run'],
+  });
   try {
     const page = await browser.newPage({ offline: true });
     await page.addInitScript(`
       window.activeUrl = 'https://flow.google.com/project/first';
       window.queued = [];
+      window.chrome = window.chrome || {};
       window.chrome.tabs = { query: async () => [{ id: 1, url: window.activeUrl }] };
       window.chrome.storage = { local: { get: async () => ({ token: 'fixture' }) } };
       window.chrome.runtime = { sendMessage() {} };

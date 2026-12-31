@@ -9,9 +9,10 @@ import type {
   TaskRecord,
   WorkflowType,
 } from '@flow-studio/protocol';
-import { Clapperboard, ExternalLink, FolderOpen, Plus, Power, RefreshCw, RotateCw, Trash2, Users, X } from 'lucide-react';
+import { ExternalLink, FolderOpen, Plus, Power, RefreshCw, RotateCw, Trash2, Users, X } from 'lucide-react';
 import { FlowApiClient, persistToken, resolveInitialToken } from './api.ts';
 import { getDesktopBridge } from './desktop.ts';
+import { persistLocale, resolveInitialLocale, tr, type Locale } from './i18n.ts';
 import { ConnectTab } from './components/ConnectTab.tsx';
 import { InspectorTab } from './components/InspectorTab.tsx';
 import { LibraryTab } from './components/LibraryTab.tsx';
@@ -37,7 +38,18 @@ function slugifyProfileId(label: string): string {
     .slice(0, 48);
 }
 
+function BrandMark() {
+  return (
+    <svg className="brand-logo" viewBox="0 0 32 32" aria-hidden="true">
+      <rect width="32" height="32" rx="8" fill="#161b23" stroke="rgba(255,255,255,0.12)" strokeWidth="1" />
+      <circle cx="16" cy="16" r="9.5" fill="none" stroke="#e5ad48" strokeWidth="2.2" />
+      <polygon points="13.5,11.5 21.2,16 13.5,20.5" fill="#f2f5fa" />
+    </svg>
+  );
+}
+
 export default function App() {
+  const [lang, setLang] = useState<Locale>(() => resolveInitialLocale());
   const [token, setToken] = useState<string>(() => resolveInitialToken());
   const [tokenDraft, setTokenDraft] = useState('');
   const [authRequiredError, setAuthRequiredError] = useState(false);
@@ -80,6 +92,12 @@ export default function App() {
 
   const activeProfile = profiles.find((p) => p.id === activeProfileId) ?? profiles[0] ?? null;
   const actionTask = tasks.find((t) => t.status === 'needs_user_action') ?? null;
+
+  function toggleLocale() {
+    const next: Locale = lang === 'en' ? 'zh' : 'en';
+    setLang(next);
+    persistLocale(next);
+  }
 
   const refreshAssets = useCallback(
     async (limitOverride?: number) => {
@@ -338,12 +356,12 @@ export default function App() {
     const label = newProfileLabel.trim();
     const id = (newProfileId.trim() || slugifyProfileId(label)).trim();
     if (!label || !id) {
-      setProfileError('Provide a profile label and valid ID.');
+      setProfileError(lang === 'zh' ? '请填写显示名称与合法配置标识。' : 'Provide a profile label and valid ID.');
       return;
     }
     const parsedPort = newProfilePort.trim() ? Number(newProfilePort.trim()) : undefined;
     if (parsedPort !== undefined && (!Number.isInteger(parsedPort) || parsedPort < 1024 || parsedPort > 65535)) {
-      setProfileError('CDP port must be an integer between 1024 and 65535.');
+      setProfileError(lang === 'zh' ? 'CDP 端口必须为 1024 到 65535 之间的整数。' : 'CDP port must be an integer between 1024 and 65535.');
       return;
     }
 
@@ -372,9 +390,11 @@ export default function App() {
 
   async function handleDeleteProfile(profile: ProfileRecord) {
     if (profile.id === 'default') return;
-    if (!window.confirm(`Delete profile "${profile.label}" (${profile.id})? Downloaded media files stay on disk.`)) {
-      return;
-    }
+    const msg =
+      lang === 'zh'
+        ? `确定删除配置 "${profile.label}" (${profile.id}) 吗？已下载到本地的媒体文件会保留。`
+        : `Delete profile "${profile.label}" (${profile.id})? Downloaded media files stay on disk.`;
+    if (!window.confirm(msg)) return;
     setProfileBusy(true);
     setProfileError(null);
     try {
@@ -403,65 +423,77 @@ export default function App() {
   }
 
   let statusClass = '';
-  let statusText = 'Connecting to daemon...';
+  let statusState = 'connecting';
+  let statusText = tr(lang, 'statusConnecting');
   if (daemonOnline === false) {
     statusClass = 'err';
-    statusText = 'Daemon offline';
+    statusState = 'offline';
+    statusText = tr(lang, 'statusOffline');
   } else if (activeProfile) {
     if (activeProfile.state === 'ready' && activeProfile.loggedIn) {
       statusClass = 'ready';
-      statusText = `Flow ready (port ${activeProfile.cdpPort})`;
-    } else if (activeProfile.state === 'needs_login' || activeProfile.state === 'needs_verification') {
+      statusState = 'ready';
+      statusText = `${tr(lang, 'statusReady')} · ${activeProfile.cdpPort}`;
+    } else if (activeProfile.state === 'needs_login') {
       statusClass = 'warn';
-      statusText = activeProfile.state === 'needs_login' ? 'Sign in required' : 'Verification required';
+      statusState = 'needs_login';
+      statusText = tr(lang, 'statusNeedsLogin');
+    } else if (activeProfile.state === 'needs_verification') {
+      statusClass = 'warn';
+      statusState = 'needs_verification';
+      statusText = tr(lang, 'statusNeedsVerify');
     } else if (activeProfile.running) {
       statusClass = 'warn';
-      statusText = `Browser ${activeProfile.state}`;
+      statusState = activeProfile.state;
+      statusText = activeProfile.state;
     } else {
-      statusText = 'Browser stopped';
+      statusState = 'stopped';
+      statusText = tr(lang, 'statusStopped');
     }
   }
 
   return (
     <div className="app-shell">
-      <header className="topbar">
+      <header className={desktop ? 'topbar is-desktop' : 'topbar'}>
         <div className="topbar-left">
           <div className="brand-wordmark">
-            <span className="brand-mark" aria-hidden="true">
-              <Clapperboard size={15} />
-            </span>
+            <BrandMark />
             <span>{desktop ? 'Flow Studio' : 'Flow Bridge'}</span>
           </div>
 
           <nav className="nav-tabs" aria-label="Workspace sections">
             {(
               [
-                ['studio', 'Studio'],
-                ['library', `Library (${assets.length})`],
-                ['inspector', 'Inspector'],
-                ['connect', 'Connect'],
+                ['studio', tr(lang, 'navStudio'), null],
+                ['library', tr(lang, 'navLibrary'), assets.length],
+                ['inspector', tr(lang, 'navInspector'), null],
+                ['connect', tr(lang, 'navConnect'), null],
               ] as const
-            ).map(([key, label]) => (
+            ).map(([key, label, count]) => (
               <button
                 key={key}
                 type="button"
                 className={`nav-tab${activeView === key ? ' active' : ''}`}
                 onClick={() => setActiveView(key)}
               >
-                {label}
+                <span>{label}</span>
+                {count !== null && count > 0 && <span className="nav-count">{count}</span>}
               </button>
             ))}
           </nav>
         </div>
 
         <div className="topbar-right">
-          <span className={`session-status ${statusClass}`}>{statusText}</span>
+          <span className={`session-status ${statusClass}`} data-status={statusState}>
+            <span className="status-dot" aria-hidden="true" />
+            <span>{statusText}</span>
+          </span>
 
           {profiles.length > 0 && (
             <div className="inline-actions" style={{ gap: 4 }}>
               <select
                 className="select-compact"
-                aria-label="Browser profile"
+                aria-label={tr(lang, 'manageProfiles')}
                 value={activeProfileId}
                 onChange={(e) => setActiveProfileId(e.target.value)}
               >
@@ -473,14 +505,15 @@ export default function App() {
               </select>
               <button
                 type="button"
-                className="btn btn-ghost"
+                className="btn btn-ghost btn-icon"
+                data-desktop-action="profiles"
                 disabled={daemonOnline === false || authRequiredError}
                 onClick={() => {
                   setProfileError(null);
                   setShowProfilesModal(true);
                 }}
-                aria-label="Manage profiles"
-                title="Manage Google Flow profiles"
+                aria-label={tr(lang, 'manageProfiles')}
+                title={tr(lang, 'manageProfiles')}
               >
                 <Users size={15} />
               </button>
@@ -489,25 +522,26 @@ export default function App() {
 
           <button
             type="button"
-            className={activeProfile?.running ? 'btn' : 'btn btn-primary'}
+            className={activeProfile?.running ? 'btn btn-sm' : 'btn btn-accent-outline btn-sm'}
             disabled={busyBrowser || daemonOnline === false || authRequiredError}
             onClick={() => void handleLaunchOrStop()}
           >
-            <Power size={15} />
+            <Power size={14} />
             {busyBrowser
-              ? 'Working...'
+              ? tr(lang, 'working')
               : activeProfile?.running
-                ? 'Stop browser'
-                : 'Launch Flow browser'}
+                ? tr(lang, 'stopBrowser')
+                : tr(lang, 'launchBrowser')}
           </button>
 
           {desktop && (
             <button
               type="button"
-              className="btn btn-ghost"
+              className="btn btn-ghost btn-icon"
+              data-desktop-action="outputs"
               onClick={() => void desktop.openOutputsFolder()}
-              aria-label="Open outputs folder"
-              title="Open outputs folder"
+              aria-label={tr(lang, 'openOutputs')}
+              title={tr(lang, 'openOutputs')}
             >
               <FolderOpen size={15} />
             </button>
@@ -515,36 +549,43 @@ export default function App() {
 
           <button
             type="button"
-            className="btn btn-ghost"
-            onClick={() => void refreshAll()}
-            aria-label="Refresh status"
+            className="btn btn-ghost btn-sm"
+            style={{ padding: '0 8px', minWidth: 34 }}
+            onClick={toggleLocale}
+            title={lang === 'en' ? '切换到中文' : 'Switch to English'}
           >
-            <RefreshCw size={15} />
+            {lang === 'en' ? '中' : 'EN'}
+          </button>
+
+          <button
+            type="button"
+            className="btn btn-ghost btn-icon"
+            onClick={() => void refreshAll()}
+            aria-label={tr(lang, 'refresh')}
+            title={tr(lang, 'refresh')}
+          >
+            <RefreshCw size={14} />
           </button>
         </div>
       </header>
 
       {daemonOnline === false && (
         <div className="alert-bar error">
-          <p>
-            {desktop
-              ? 'Local Flow service is currently offline. Restart the bundled service or retry connecting.'
-              : 'Local Flow daemon is not reachable on 127.0.0.1:9345. Start it with npm run daemon.'}
-          </p>
+          <p>{desktop ? tr(lang, 'offlineDesktopMsg') : tr(lang, 'offlineWebMsg')}</p>
           <div className="inline-actions">
             {desktop && (
               <button
                 type="button"
-                className="btn btn-primary"
+                className="btn btn-primary btn-sm"
                 disabled={restartingService}
                 onClick={() => void handleDesktopRestart()}
               >
                 <RotateCw size={14} />
-                {restartingService ? 'Restarting...' : 'Restart local service'}
+                {restartingService ? tr(lang, 'restarting') : tr(lang, 'restartService')}
               </button>
             )}
-            <button type="button" className="btn" onClick={() => void refreshAll()}>
-              Retry
+            <button type="button" className="btn btn-sm" onClick={() => void refreshAll()}>
+              {tr(lang, 'retry')}
             </button>
           </div>
         </div>
@@ -553,8 +594,8 @@ export default function App() {
       {bannerError && (
         <div className="alert-bar error">
           <p>{bannerError}</p>
-          <button type="button" className="btn" onClick={() => setBannerError(null)}>
-            Dismiss
+          <button type="button" className="btn btn-sm" onClick={() => setBannerError(null)}>
+            {tr(lang, 'dismiss')}
           </button>
         </div>
       )}
@@ -562,29 +603,32 @@ export default function App() {
       {actionTask && (
         <div className="alert-bar">
           <p>
-            Task {actionTask.id} paused: {actionTask.actionRequired?.message || 'Complete sign-in or verification in the visible Google Flow browser window.'}
+            {actionTask.actionRequired?.message ||
+              (lang === 'zh'
+                ? '请在可见的 Google Flow 浏览器窗口完成登录或人机验证，完成后点击继续。'
+                : 'Complete sign-in or verification in the visible Google Flow browser window.')}
           </p>
           <div className="inline-actions">
             <button
               type="button"
-              className="btn btn-primary"
+              className="btn btn-primary btn-sm"
               onClick={async () => {
                 await api.resumeTask(actionTask.id);
                 await refreshAll();
               }}
             >
-              Resume after verification
+              {tr(lang, 'resumeAfterVerify')}
             </button>
             <button
               type="button"
-              className="btn"
+              className="btn btn-sm"
               onClick={() => {
                 setSelectedTaskId(actionTask.id);
                 setActiveView('studio');
               }}
             >
               <ExternalLink size={14} />
-              Inspect task
+              {tr(lang, 'inspectTask')}
             </button>
           </div>
         </div>
@@ -593,13 +637,13 @@ export default function App() {
       <main className="main-content">
         {authRequiredError ? (
           <section className="token-gate">
-            <h1 style={{ marginBottom: 8 }}>Connect to Flow daemon</h1>
+            <h1 style={{ marginBottom: 8 }}>{tr(lang, 'connectTitle')}</h1>
             <p className="meta-text" style={{ marginBottom: 18 }}>
-              Open Studio directly from http://127.0.0.1:9345 for automatic sign-in, or paste the local token from ~/.google-flow-bridge/daemon.token below.
+              {tr(lang, 'connectHint')}
             </p>
             <form className="form-stack" onSubmit={handleSaveToken}>
               <label className="field">
-                <span className="field-label">Daemon bearer token</span>
+                <span className="field-label">{tr(lang, 'bearerToken')}</span>
                 <input
                   type="password"
                   className="input"
@@ -610,7 +654,7 @@ export default function App() {
                 />
               </label>
               <button type="submit" className="btn btn-primary">
-                Connect Studio
+                {tr(lang, 'connectBtn')}
               </button>
             </form>
           </section>
@@ -619,7 +663,11 @@ export default function App() {
             {activeView === 'studio' && (
               <StudioTab
                 api={api}
+                lang={lang}
                 profileId={activeProfileId}
+                browserRunning={Boolean(activeProfile?.running)}
+                busyBrowser={busyBrowser}
+                onLaunchBrowser={() => void handleLaunchOrStop()}
                 tasks={tasks}
                 selectedTaskId={selectedTaskId}
                 onSelectTask={setSelectedTaskId}
@@ -646,30 +694,39 @@ export default function App() {
               />
             )}
             {activeView === 'library' && (
-              <LibraryTab
-                api={api}
-                assets={assets}
-                hasMoreAssets={hasMoreAssets}
-                onLoadMoreAssets={() => void handleLoadMoreAssets()}
-                onAssetDeleted={(assetId) => {
-                  setAssets((prev) => prev.filter((a) => a.id !== assetId));
-                  setTasks((prev) =>
-                    prev.map((t) =>
-                      t.assets.some((a) => a.id === assetId)
-                        ? { ...t, assets: t.assets.filter((a) => a.id !== assetId) }
-                        : t
-                    )
-                  );
-                }}
-                onUseAsStartFrame={handleUseAsStartFrame}
-                onAddAsIngredient={handleAddAsIngredient}
-                onReusePrompt={handleReusePrompt}
-              />
+              <div className="page-container">
+                <LibraryTab
+                  api={api}
+                  lang={lang}
+                  assets={assets}
+                  hasMoreAssets={hasMoreAssets}
+                  onLoadMoreAssets={() => void handleLoadMoreAssets()}
+                  onAssetDeleted={(assetId) => {
+                    setAssets((prev) => prev.filter((a) => a.id !== assetId));
+                    setTasks((prev) =>
+                      prev.map((t) =>
+                        t.assets.some((a) => a.id === assetId)
+                          ? { ...t, assets: t.assets.filter((a) => a.id !== assetId) }
+                          : t
+                      )
+                    );
+                  }}
+                  onUseAsStartFrame={handleUseAsStartFrame}
+                  onAddAsIngredient={handleAddAsIngredient}
+                  onReusePrompt={handleReusePrompt}
+                />
+              </div>
             )}
             {activeView === 'inspector' && (
-              <InspectorTab api={api} profileId={activeProfileId} />
+              <div className="page-container">
+                <InspectorTab api={api} lang={lang} profileId={activeProfileId} />
+              </div>
             )}
-            {activeView === 'connect' && <ConnectTab api={api} />}
+            {activeView === 'connect' && (
+              <div className="page-container">
+                <ConnectTab api={api} lang={lang} />
+              </div>
+            )}
           </>
         )}
       </main>
@@ -679,7 +736,7 @@ export default function App() {
           className="modal-backdrop"
           role="dialog"
           aria-modal="true"
-          aria-label="Manage Google Flow profiles"
+          aria-label={tr(lang, 'profilesTitle')}
           onClick={(e) => {
             if (e.target === e.currentTarget) setShowProfilesModal(false);
           }}
@@ -687,19 +744,17 @@ export default function App() {
           <div className="modal-card">
             <div className="panel-section">
               <div className="section-header" style={{ marginBottom: 4 }}>
-                <h2>Isolated browser profiles</h2>
+                <h2>{tr(lang, 'profilesTitle')}</h2>
                 <button
                   type="button"
-                  className="btn btn-ghost"
-                  aria-label="Close profiles dialog"
+                  className="btn btn-ghost btn-icon"
+                  aria-label="Close"
                   onClick={() => setShowProfilesModal(false)}
                 >
                   <X size={16} />
                 </button>
               </div>
-              <p className="meta-text">
-                Each profile keeps its own Google account login, browser data folder, and CDP port so multiple accounts can run independently.
-              </p>
+              <p className="meta-text">{tr(lang, 'profilesSubtitle')}</p>
             </div>
 
             <div className="panel-section">
@@ -709,32 +764,31 @@ export default function App() {
                     <div style={{ minWidth: 0 }}>
                       <h3>{profile.label}</h3>
                       <p className="meta-text mono">
-                        id: {profile.id} · port {profile.cdpPort} · {profile.browserBrand} · {profile.state}
+                        {profile.id} · port {profile.cdpPort} · {profile.browserBrand} · {profile.state}
                       </p>
                     </div>
                     <div className="inline-actions">
                       {activeProfileId !== profile.id && (
                         <button
                           type="button"
-                          className="btn"
+                          className="btn btn-sm"
                           onClick={() => {
                             setActiveProfileId(profile.id);
                             setShowProfilesModal(false);
                           }}
                         >
-                          Switch
+                          {tr(lang, 'switchProfile')}
                         </button>
                       )}
                       {profile.id !== 'default' && (
                         <button
                           type="button"
-                          className="btn btn-danger"
+                          className="btn btn-danger btn-sm"
                           disabled={profileBusy || profile.running}
                           onClick={() => void handleDeleteProfile(profile)}
-                          title={profile.running ? 'Stop browser before deleting' : 'Delete profile'}
                         >
                           <Trash2 size={14} />
-                          Delete
+                          {tr(lang, 'deleteBtn')}
                         </button>
                       )}
                     </div>
@@ -744,11 +798,11 @@ export default function App() {
             </div>
 
             <div className="panel-section">
-              <h3 style={{ marginBottom: 12 }}>Create new profile</h3>
+              <h3 style={{ marginBottom: 12 }}>{tr(lang, 'createProfileTitle')}</h3>
               <form className="form-stack" onSubmit={(e) => void handleCreateProfile(e)}>
                 <div className="row-2">
                   <label className="field">
-                    <span className="field-label">Display label</span>
+                    <span className="field-label">{tr(lang, 'displayLabel')}</span>
                     <input
                       type="text"
                       className="input"
@@ -760,12 +814,12 @@ export default function App() {
                           setNewProfileId(slugifyProfileId(value));
                         }
                       }}
-                      placeholder="Work account"
+                      placeholder={lang === 'zh' ? '工作账号' : 'Work account'}
                       required
                     />
                   </label>
                   <label className="field">
-                    <span className="field-label">Profile ID</span>
+                    <span className="field-label">{tr(lang, 'profileIdLabel')}</span>
                     <input
                       type="text"
                       className="input mono"
@@ -783,19 +837,19 @@ export default function App() {
 
                 <div className="row-2">
                   <label className="field">
-                    <span className="field-label">Browser</span>
+                    <span className="field-label">{tr(lang, 'browserLabel')}</span>
                     <select
                       className="select"
                       value={newProfileBrand}
                       onChange={(e) => setNewProfileBrand(e.target.value as BrowserBrand)}
                     >
-                      <option value="auto">Auto (Edge or Chrome)</option>
+                      <option value="auto">Auto (Edge / Chrome)</option>
                       <option value="edge">Microsoft Edge</option>
                       <option value="chrome">Google Chrome</option>
                     </select>
                   </label>
                   <label className="field">
-                    <span className="field-label">CDP port (optional)</span>
+                    <span className="field-label">{tr(lang, 'cdpPortLabel')}</span>
                     <input
                       type="number"
                       className="input"
@@ -803,7 +857,7 @@ export default function App() {
                       max={65535}
                       value={newProfilePort}
                       onChange={(e) => setNewProfilePort(e.target.value)}
-                      placeholder="Auto assign from 9346"
+                      placeholder="9346+"
                     />
                   </label>
                 </div>
@@ -817,7 +871,7 @@ export default function App() {
                 <div className="inline-actions">
                   <button type="submit" className="btn btn-primary" disabled={profileBusy}>
                     <Plus size={15} />
-                    {profileBusy ? 'Creating...' : 'Create profile'}
+                    {profileBusy ? tr(lang, 'creating') : tr(lang, 'createProfileBtn')}
                   </button>
                 </div>
               </form>

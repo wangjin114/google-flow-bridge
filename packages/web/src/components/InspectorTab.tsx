@@ -2,14 +2,17 @@ import { useEffect, useRef, useState } from 'react';
 import type { DomProbeResult, SelectorOverrides } from '@flow-studio/protocol';
 import { Camera, Download, RefreshCw, RotateCcw, Save, Upload } from 'lucide-react';
 import type { FlowApiClient } from '../api.ts';
+import { tr, type Locale } from '../i18n.ts';
 
 interface InspectorTabProps {
   api: FlowApiClient;
+  lang: Locale;
   profileId: string;
 }
 
-export function InspectorTab({ api, profileId }: InspectorTabProps) {
+export function InspectorTab({ api, lang, profileId }: InspectorTabProps) {
   const [probe, setProbe] = useState<DomProbeResult | null>(null);
+  const [onlyMissing, setOnlyMissing] = useState(false);
   const [screenshotSrc, setScreenshotSrc] = useState<string | null>(null);
   const [overridesText, setOverridesText] = useState('{}');
   const [loadingProbe, setLoadingProbe] = useState(false);
@@ -57,7 +60,10 @@ export function InspectorTab({ api, profileId }: InspectorTabProps) {
       if (result.probe) {
         setProbe(result.probe);
       }
-      setMessage({ kind: 'info', text: 'Selector overrides saved and applied.' });
+      setMessage({
+        kind: 'info',
+        text: lang === 'zh' ? '选择器覆盖规则已保存并生效。' : 'Selector overrides saved and applied.',
+      });
     } catch (err) {
       setMessage({ kind: 'error', text: err instanceof Error ? err.message : String(err) });
     } finally {
@@ -71,7 +77,10 @@ export function InspectorTab({ api, profileId }: InspectorTabProps) {
     try {
       await api.resetSelectorOverrides();
       setOverridesText('{}');
-      setMessage({ kind: 'info', text: 'Selector overrides cleared back to defaults.' });
+      setMessage({
+        kind: 'info',
+        text: lang === 'zh' ? '已恢复默认选择器配置。' : 'Selector overrides cleared back to defaults.',
+      });
     } catch (err) {
       setMessage({ kind: 'error', text: err instanceof Error ? err.message : String(err) });
     } finally {
@@ -90,7 +99,10 @@ export function InspectorTab({ api, profileId }: InspectorTabProps) {
       anchor.download = 'flow-selector-overrides.json';
       anchor.click();
       URL.revokeObjectURL(url);
-      setMessage({ kind: 'info', text: 'Exported selector overrides JSON.' });
+      setMessage({
+        kind: 'info',
+        text: lang === 'zh' ? '已导出选择器规则 JSON 文件。' : 'Exported selector overrides JSON.',
+      });
     } catch (err) {
       setMessage({ kind: 'error', text: err instanceof Error ? err.message : 'Invalid JSON in editor.' });
     }
@@ -104,11 +116,26 @@ export function InspectorTab({ api, profileId }: InspectorTabProps) {
         throw new Error('Expected a JSON object mapping selector keys to strategy arrays.');
       }
       setOverridesText(JSON.stringify(parsed, null, 2));
-      setMessage({ kind: 'info', text: `Loaded ${file.name}. Click Save overrides to apply.` });
+      setMessage({
+        kind: 'info',
+        text:
+          lang === 'zh'
+            ? `已载入 ${file.name}，点击保存覆盖规则使其生效。`
+            : `Loaded ${file.name}. Click Save overrides to apply.`,
+      });
     } catch (err) {
       setMessage({ kind: 'error', text: err instanceof Error ? err.message : String(err) });
     }
   }
+
+  const matchedCount = probe ? probe.selectors.filter((s) => s.matched).length : 0;
+  const totalCount = probe ? probe.selectors.length : 0;
+  const ratioPct = totalCount > 0 ? Math.round((matchedCount / totalCount) * 100) : 0;
+  const displayedSelectors = probe
+    ? onlyMissing
+      ? probe.selectors.filter((s) => !s.matched)
+      : probe.selectors
+    : [];
 
   return (
     <div className="inspector-grid">
@@ -116,25 +143,54 @@ export function InspectorTab({ api, profileId }: InspectorTabProps) {
         <div className="panel-section">
           <div className="section-header">
             <div>
-              <h2>Live Flow DOM probe</h2>
-              <p className="meta-text">
-                Verify which selectors match the open Google Flow tab and inspect visible controls.
+              <h2>{tr(lang, 'inspectorTitle')}</h2>
+              <p className="meta-text" style={{ marginTop: 4 }}>
+                {tr(lang, 'inspectorSubtitle')}
               </p>
             </div>
-            <button type="button" className="btn btn-primary" onClick={() => void runProbe()} disabled={loadingProbe}>
-              <RefreshCw size={15} />
-              {loadingProbe ? 'Probing...' : 'Probe active page'}
+            <button type="button" className="btn btn-primary btn-sm" onClick={() => void runProbe()} disabled={loadingProbe}>
+              <RefreshCw size={14} />
+              {loadingProbe ? tr(lang, 'probing') : tr(lang, 'probePage')}
             </button>
           </div>
 
           {probe ? (
-            <p className="meta-text">
-              Page: {probe.title || 'Untitled'} · {probe.loggedIn ? 'signed in' : 'sign-in required'}
-              {probe.challengeDetected ? ' · human verification visible' : ''}
-            </p>
+            <div>
+              <div className="section-header" style={{ marginBottom: 4 }}>
+                <p className="meta-text">
+                  {probe.title || 'Untitled'} · {matchedCount} / {totalCount} {tr(lang, 'matchedSummary')}
+                  {probe.challengeDetected ? ' · verification visible' : ''}
+                </p>
+                <div className="segmented segmented-2" role="tablist" style={{ width: 190 }}>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={!onlyMissing}
+                    className={`segmented-item${!onlyMissing ? ' active' : ''}`}
+                    onClick={() => setOnlyMissing(false)}
+                  >
+                    {tr(lang, 'allSelectors')}
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={onlyMissing}
+                    className={`segmented-item${onlyMissing ? ' active' : ''}`}
+                    onClick={() => setOnlyMissing(true)}
+                  >
+                    {tr(lang, 'missingOnly')}
+                  </button>
+                </div>
+              </div>
+              <div className="health-bar-track">
+                <div className="health-bar-fill" style={{ width: `${ratioPct}%` }} />
+              </div>
+            </div>
           ) : (
             <p className="meta-text">
-              Launch the Flow browser profile first, then run a probe to check selector health.
+              {lang === 'zh'
+                ? '请先启动并登录 Flow 浏览器，再点击探测当前页面。'
+                : 'Launch the Flow browser profile first, then run a probe to check selector health.'}
             </p>
           )}
         </div>
@@ -152,7 +208,7 @@ export function InspectorTab({ api, profileId }: InspectorTabProps) {
                   </tr>
                 </thead>
                 <tbody>
-                  {probe.selectors.map((sel) => (
+                  {displayedSelectors.map((sel) => (
                     <tr key={sel.key}>
                       <td className="mono">{sel.key}</td>
                       <td>
@@ -170,7 +226,9 @@ export function InspectorTab({ api, profileId }: InspectorTabProps) {
 
             {probe.interactiveSummary.length > 0 && (
               <div className="panel-section">
-                <h3 style={{ marginBottom: 10 }}>Detected interactive elements</h3>
+                <h3 style={{ marginBottom: 10 }}>
+                  {lang === 'zh' ? '页面可见交互元素' : 'Detected interactive elements'}
+                </h3>
                 <div style={{ maxHeight: 260, overflowY: 'auto' }}>
                   <table className="task-table">
                     <thead>
@@ -204,10 +262,10 @@ export function InspectorTab({ api, profileId }: InspectorTabProps) {
         <section className="panel">
           <div className="panel-section">
             <div className="section-header">
-              <h2>Viewport snapshot</h2>
+              <h2>{tr(lang, 'viewportTitle')}</h2>
               <button
                 type="button"
-                className="btn"
+                className="btn btn-sm"
                 onClick={() =>
                   setScreenshotSrc(
                     api.withTokenQuery(
@@ -216,14 +274,18 @@ export function InspectorTab({ api, profileId }: InspectorTabProps) {
                   )
                 }
               >
-                <Camera size={15} />
-                Capture
+                <Camera size={14} />
+                {tr(lang, 'captureBtn')}
               </button>
             </div>
             {screenshotSrc ? (
               <img src={screenshotSrc} alt="Google Flow browser viewport" className="screenshot-frame" />
             ) : (
-              <p className="meta-text">Capture a PNG snapshot of the managed Flow browser window.</p>
+              <p className="meta-text">
+                {lang === 'zh'
+                  ? '点击截取快照查看当前托管浏览器窗口画面。'
+                  : 'Capture a PNG snapshot of the managed Flow browser window.'}
+              </p>
             )}
           </div>
         </section>
@@ -232,9 +294,9 @@ export function InspectorTab({ api, profileId }: InspectorTabProps) {
           <div className="panel-section">
             <div className="section-header">
               <div>
-                <h2>Selector overrides JSON</h2>
-                <p className="meta-text">
-                  Hot-patch, export, or import selector chains without restarting or rebuilding the app.
+                <h2>{tr(lang, 'overridesTitle')}</h2>
+                <p className="meta-text" style={{ marginTop: 4 }}>
+                  {tr(lang, 'overridesSubtitle')}
                 </p>
               </div>
             </div>
@@ -261,29 +323,29 @@ export function InspectorTab({ api, profileId }: InspectorTabProps) {
             <div className="inline-actions" style={{ marginTop: 12 }}>
               <button
                 type="button"
-                className="btn btn-primary"
+                className="btn btn-primary btn-sm"
                 disabled={savingOverrides}
                 onClick={() => void handleSaveOverrides()}
               >
-                <Save size={15} />
-                {savingOverrides ? 'Saving...' : 'Save overrides'}
+                <Save size={14} />
+                {savingOverrides ? tr(lang, 'saving') : tr(lang, 'saveOverrides')}
               </button>
               <button
                 type="button"
-                className="btn"
+                className="btn btn-sm"
                 disabled={savingOverrides}
                 onClick={() => void handleResetOverrides()}
               >
-                <RotateCcw size={15} />
-                Reset defaults
+                <RotateCcw size={14} />
+                {tr(lang, 'resetDefaults')}
               </button>
-              <button type="button" className="btn" onClick={() => importInputRef.current?.click()}>
-                <Upload size={15} />
-                Import JSON
+              <button type="button" className="btn btn-sm" onClick={() => importInputRef.current?.click()}>
+                <Upload size={14} />
+                {tr(lang, 'importJson')}
               </button>
-              <button type="button" className="btn" onClick={handleExportOverrides}>
-                <Download size={15} />
-                Export JSON
+              <button type="button" className="btn btn-sm" onClick={handleExportOverrides}>
+                <Download size={14} />
+                {tr(lang, 'exportJson')}
               </button>
               <input
                 ref={importInputRef}

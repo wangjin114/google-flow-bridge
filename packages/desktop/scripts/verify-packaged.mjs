@@ -6,8 +6,17 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { once } from 'node:events';
+import { setTimeout as delay } from 'node:timers/promises';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+
+function safeRmDir(target) {
+  try {
+    rmSync(target, { recursive: true, force: true, maxRetries: 12, retryDelay: 200 });
+  } catch (err) {
+    console.warn(`Cleanup warning for ${target}:`, err instanceof Error ? err.message : String(err));
+  }
+}
 
 const execFileAsync = promisify(execFile);
 const desktopDir = path.resolve(import.meta.dirname, '..');
@@ -88,7 +97,7 @@ try {
     assert.equal(probe.hasOutputsBtn, true, 'desktop outputs folder button must render');
     assert.equal(probe.hasProfilesBtn, true, 'desktop profiles manager button must render');
     assert.equal(probe.title, 'Flow Studio');
-    assert.equal(probe.statusText, 'Browser stopped');
+    assert.equal(probe.statusState, 'stopped');
     assert.deepEqual(probe.consoleErrors, [], 'desktop renderer must have zero console errors');
     assert.equal(probe.status.daemonOwner, 'managed');
     assert.equal(probe.status.daemonReady, true);
@@ -97,7 +106,8 @@ try {
     assert.equal(existsSync(path.join(managedDir, 'daemon.lock.json')), false, 'managed daemon must stop cleanly on exit');
     console.log('PASS [1/3] Isolated managed mode verified:', JSON.stringify(probe));
   } finally {
-    rmSync(managedDir, { recursive: true, force: true });
+    await delay(200);
+    safeRmDir(managedDir);
   }
 
   // Case 2: External mode — Flow Studio attaches to existing daemon and leaves it running on exit
@@ -155,13 +165,16 @@ try {
       console.log('PASS [3/3] Isolated packaged MCP stdio via Flow Studio.exe verified (9 tools, flow_status ok)');
     } finally {
       await mcpClient.close();
+      await delay(300);
     }
   } finally {
     await externalDaemon.stop();
-    rmSync(externalDir, { recursive: true, force: true });
+    await delay(200);
+    safeRmDir(externalDir);
   }
 } finally {
-  rmSync(isolatedInstallRoot, { recursive: true, force: true });
+  await delay(300);
+  safeRmDir(isolatedInstallRoot);
 }
 
 console.log('ALL ISOLATED PACKAGED DESKTOP CHECKS PASSED');

@@ -13,7 +13,9 @@ import { checkCdpPort, flowUrl, InputError } from './config.js';
 import type { Store } from './store.js';
 
 export function browserCandidates(brand: BrowserBrand, platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env): string[] {
-  const choices = brand === 'auto' ? (['edge', 'chrome'] as const) : ([brand] as const);
+  const choices = brand === 'auto'
+    ? (platform === 'win32' ? (['edge', 'chrome'] as const) : (['chrome', 'edge'] as const))
+    : ([brand] as const);
   const candidates: string[] = [];
   if (platform === 'win32') {
     const roots = [env.ProgramFiles, env['ProgramFiles(x86)'], env.LOCALAPPDATA].filter((v): v is string => Boolean(v));

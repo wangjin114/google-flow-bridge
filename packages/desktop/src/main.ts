@@ -199,7 +199,7 @@ function isAllowedExternalUrl(raw: string): boolean {
 
 function splashDataUrl(message: string, isError = false): string {
   const escaped = message.replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[ch] || ch);
-  const accent = isError ? '#e05252' : '#e2a944';
+  const accent = isError ? '#eb5757' : '#e5ad48';
   const actionsHtml = isError
     ? `<div class="actions">
         <a class="btn primary" href="flow-splash://retry">Retry startup</a>
@@ -213,29 +213,32 @@ function splashDataUrl(message: string, isError = false): string {
 <title>${APP_TITLE}</title>
 <style>
   html, body {
-    margin: 0; height: 100%; background: #0c0e11; color: #f1f4f8;
-    font-family: "Segoe UI", system-ui, sans-serif;
+    margin: 0; height: 100%; background: #090b0f; color: #f2f5fa;
+    font-family: "Inter", "Segoe UI", system-ui, sans-serif;
     display: flex; align-items: center; justify-content: center;
+    -webkit-app-region: drag;
   }
   .card {
-    text-align: center; max-width: 500px; padding: 32px;
-    background: #13161b; border: 1px solid #252b35; border-radius: 12px;
+    text-align: center; max-width: 500px; padding: 34px;
+    background: #10141a; border: 1px solid rgba(255,255,255,0.08); border-radius: 14px;
+    box-shadow: 0 24px 64px rgba(0,0,0,0.55);
+    -webkit-app-region: no-drag;
   }
   .ring {
-    width: 42px; height: 42px; margin: 0 auto 18px;
-    border-radius: 50%; border: 3px solid #252b35; border-top-color: ${accent};
-    ${isError ? '' : 'animation: spin 0.9s linear infinite;'}
+    width: 40px; height: 40px; margin: 0 auto 18px;
+    border-radius: 50%; border: 2.5px solid rgba(255,255,255,0.08); border-top-color: ${accent};
+    ${isError ? '' : 'animation: spin 0.85s cubic-bezier(0.4, 0, 0.2, 1) infinite;'}
   }
   @keyframes spin { to { transform: rotate(360deg); } }
   h1 { margin: 0 0 8px; font-size: 18px; font-weight: 600; letter-spacing: -0.02em; }
-  p { margin: 0; font-size: 13px; color: #98a2b3; line-height: 1.5; white-space: pre-wrap; word-break: break-word; text-align: ${isError ? 'left' : 'center'}; }
-  .actions { display: flex; justify-content: center; gap: 10px; margin-top: 20px; }
+  p { margin: 0; font-size: 13px; color: #96a0b2; line-height: 1.55; white-space: pre-wrap; word-break: break-word; text-align: ${isError ? 'left' : 'center'}; }
+  .actions { display: flex; justify-content: center; gap: 10px; margin-top: 22px; }
   .btn {
-    display: inline-block; padding: 8px 16px; border-radius: 6px;
-    border: 1px solid #343c4a; background: #1a1e25; color: #f1f4f8;
+    display: inline-block; padding: 8px 16px; border-radius: 8px;
+    border: 1px solid rgba(255,255,255,0.12); background: #161b23; color: #f2f5fa;
     text-decoration: none; font-size: 13px; font-weight: 500;
   }
-  .btn.primary { border-color: transparent; background: #e2a944; color: #101215; font-weight: 600; }
+  .btn.primary { border-color: transparent; background: #e5ad48; color: #0b0d11; font-weight: 600; }
 </style>
 </head>
 <body>
@@ -737,10 +740,21 @@ function createWindow(): BrowserWindow {
     height: safeBounds.height,
     x: safeBounds.x,
     y: safeBounds.y,
-    minWidth: 960,
-    minHeight: 640,
+    minWidth: 1040,
+    minHeight: 660,
     title: APP_TITLE,
-    backgroundColor: '#0c0e11',
+    backgroundColor: '#090b0f',
+    autoHideMenuBar: true,
+    ...(process.platform === 'win32'
+      ? {
+          titleBarStyle: 'hidden',
+          titleBarOverlay: {
+            color: '#0c0f14',
+            symbolColor: '#96a0b2',
+            height: 52,
+          },
+        }
+      : {}),
     icon: existsSync(iconFile('app.ico')) ? iconFile('app.ico') : iconFile('app.png'),
     show: false,
     webPreferences: {
@@ -854,7 +868,10 @@ async function startAndLoadDaemon(): Promise<boolean> {
         }
       },
     });
-    await mainWindow.loadURL(`${paths.daemonUrl}/`);
+    const urlSuffix = isSmokeTest && process.env.FLOW_SMOKE_LANG
+      ? `/?lang=${encodeURIComponent(process.env.FLOW_SMOKE_LANG)}`
+      : '/';
+    await mainWindow.loadURL(`${paths.daemonUrl}${urlSuffix}`);
     return true;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
@@ -905,8 +922,8 @@ async function bootstrap(): Promise<void> {
       while (Date.now() < deadline) {
         const brand = document.querySelector('.brand-wordmark');
         const statusEl = document.querySelector('.session-status');
-        const statusText = statusEl?.textContent?.trim() || '';
-        if (brand && statusText && !statusText.includes('Connecting')) break;
+        const statusState = statusEl?.getAttribute('data-status') || '';
+        if (brand && statusState && statusState !== 'connecting') break;
         await new Promise((r) => setTimeout(r, 100));
       }
       const hasBridge = Boolean(window.flowDesktop && window.flowDesktop.isDesktop === true);
@@ -914,10 +931,12 @@ async function bootstrap(): Promise<void> {
       const title = document.title;
       const brandText = document.querySelector('.brand-wordmark')?.textContent?.trim() || '';
       const hasBrand = Boolean(brandText);
-      const statusText = document.querySelector('.session-status')?.textContent?.trim() || '';
-      const hasOutputsBtn = Boolean(document.querySelector('button[aria-label="Open outputs folder"]'));
-      const hasProfilesBtn = Boolean(document.querySelector('button[aria-label="Manage profiles"]'));
-      return { hasBridge, title, hasBrand, brandText, statusText, hasOutputsBtn, hasProfilesBtn, status };
+      const statusEl = document.querySelector('.session-status');
+      const statusText = statusEl?.textContent?.trim() || '';
+      const statusState = statusEl?.getAttribute('data-status') || '';
+      const hasOutputsBtn = Boolean(document.querySelector('[data-desktop-action="outputs"]'));
+      const hasProfilesBtn = Boolean(document.querySelector('[data-desktop-action="profiles"]'));
+      return { hasBridge, title, hasBrand, brandText, statusText, statusState, hasOutputsBtn, hasProfilesBtn, status };
     })()`);
     if (process.env.FLOW_SMOKE_SCREENSHOT) {
       const img = await mainWindow.webContents.capturePage();
