@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Google Flow Bridge</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <img src="icons/icon48.png" alt="" width="22" height="22" />
+        <h1>Flow Bridge</h1>
+      </div>
+      <div class="topbar-actions">
+        <button id="openStudioBtn" type="button" class="link-btn">Open Studio</button>
+        <button id="toggleSettingsBtn" type="button" class="link-btn">Config</button>
+      </div>
+    </header>
+
+    <section id="settingsPanel" class="panel hidden">
+      <label class="field">
+        <span>Daemon URL</span>
+        <input id="daemonUrlInput" type="url" value="http://127.0.0.1:9345" />
+      </label>
+      <label class="field">
+        <span>Bearer token</span>
+        <input id="tokenInput" type="password" placeholder="Paste token from Flow Studio" />
+      </label>
+      <div class="row-end">
+        <button id="saveConfigBtn" type="button" class="btn-primary">Save connection</button>
+      </div>
+    </section>
+
+    <section class="status-strip" id="statusStrip">
+      <div class="status-line">
+        <span id="daemonStateText">Checking local daemon...</span>
+        <button id="launchBrowserBtn" type="button" class="link-btn">Launch Flow</button>
+      </div>
+      <p id="tabContextText" class="muted"></p>
+    </section>
+
+    <section class="panel">
+      <h2>Quick run</h2>
+      <form id="taskForm" class="stack">
+        <div class="grid-2">
+          <label class="field">
+            <span>Workflow</span>
+            <select id="workflowSelect">
+              <option value="text_to_video">Text to video</option>
+              <option value="create_image">Create image</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Aspect ratio</span>
+            <select id="ratioSelect">
+              <option value="16:9">16:9</option>
+              <option value="9:16">9:16</option>
+              <option value="1:1">1:1</option>
+            </select>
+          </label>
+        </div>
+
+        <label class="field">
+          <span>Prompt</span>
+          <textarea
+            id="promptInput"
+            rows="3"
+            placeholder="Describe subject, camera movement, lighting, and sound..."
+            required
+          ></textarea>
+        </label>
+
+        <label class="checkbox-row hidden" id="useProjectRow">
+          <input id="useCurrentProject" type="checkbox" checked />
+          <span>Use this project in the isolated browser</span>
+        </label>
+
+        <p id="formMessage" class="message hidden"></p>
+
+        <button id="submitBtn" type="submit" class="btn-primary">Send to Google Flow</button>
+      </form>
+    </section>
+
+    <section class="panel">
+      <div class="section-head">
+        <h2>Recent tasks</h2>
+        <button id="refreshTasksBtn" type="button" class="link-btn">Refresh</button>
+      </div>
+      <div id="tasksList" class="tasks-list">
+        <p class="muted">No tasks yet.</p>
+      </div>
+    </section>
+
+    <script src="flow-url.js"></script>
+    <script src="popup.js"></script>
+  </body>
+</html>

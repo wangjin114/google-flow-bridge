@@ -1,0 +1,30 @@
+{
+  "name": "google-flow-bridge",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Direct Google Flow bridge: local CDP daemon, MCP server, CLI, Web Studio, and Chrome/Edge MV3 companion extension.",
+  "workspaces": [
+    "packages/protocol",
+    "packages/backend",
+    "packages/web",
+    "packages/desktop"
+  ],
+  "scripts": {
+    "build:protocol": "npm run build --workspace=@flow-studio/protocol",
+    "build:backend": "npm run build --workspace=@flow-studio/backend",
+    "build:web": "npm run build --workspace=@flow-studio/web",
+    "build:desktop": "npm run build && npm run stage --workspace=@flow-studio/desktop",
+    "build": "npm run build:protocol && npm run build:backend && npm run build:web",
+    "typecheck": "npm run typecheck --workspace=@flow-studio/protocol && npm run typecheck --workspace=@flow-studio/backend && npm run typecheck --workspace=@flow-studio/web && npm run typecheck --workspace=@flow-studio/desktop",
+    "test": "npm run test --workspace=@flow-studio/backend",
+    "daemon": "node packages/backend/dist/daemon.js",
+    "mcp": "node packages/backend/dist/mcp.js",
+    "cli": "node packages/backend/dist/cli.js",
+    "dev:web": "npm run dev --workspace=@flow-studio/web",
+    "dev:desktop": "npm run build:desktop && npm run start --workspace=@flow-studio/desktop",
+    "dist:desktop": "npm run build:desktop && npm run dist:win --workspace=@flow-studio/desktop"
+  },
+  "engines": {
+    "node": ">=24.0.0"
+  }
+}
