@@ -100,6 +100,13 @@ if (!existsSync(path.join(webDistSrc, 'index.html'))) {
 }
 cpSync(webDistSrc, path.join(stageDir, 'web'), { recursive: true, dereference: true });
 
+// 4b. Copy SHA-256 verified logo-removal engine assets
+const logoEngineSrc = path.join(repoRoot, 'packages', 'backend', 'dist', 'logo-engine');
+if (!existsSync(path.join(logoEngineSrc, 'video-preview.html'))) {
+  throw new Error(`Logo engine assets not found at ${logoEngineSrc}. Run npm run build:backend first.`);
+}
+cpSync(logoEngineSrc, path.join(stageDir, 'logo-engine'), { recursive: true, dereference: true });
+
 // 5. Copy unpacked MV3 browser companion extension
 const extSrc = path.join(repoRoot, 'packages', 'extension');
 if (!existsSync(path.join(extSrc, 'manifest.json'))) {
@@ -115,6 +122,7 @@ writeFileSync(
     'setlocal',
     'set "ELECTRON_RUN_AS_NODE=1"',
     'set "FLOW_WEB_DIST_DIR=%~dp0..\\web"',
+    'set "FLOW_LOGO_ENGINE_DIR=%~dp0..\\logo-engine"',
     '"%~dp0..\\..\\Flow Studio.exe" "%~dp0..\\backend\\mcp.js" %*',
     '',
   ].join('\r\n')
@@ -126,6 +134,7 @@ writeFileSync(
     '@echo off',
     'setlocal',
     'set "FLOW_WEB_DIST_DIR=%~dp0..\\web"',
+    'set "FLOW_LOGO_ENGINE_DIR=%~dp0..\\logo-engine"',
     'where node >nul 2>nul',
     'if %errorlevel%==0 (',
     '  node "%~dp0..\\backend\\cli.js" %*',

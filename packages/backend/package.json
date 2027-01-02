@@ -9,7 +9,8 @@
     "gflow-mcp": "./dist/mcp.js"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build:logo-engine": "node scripts/build-logo-engine.mjs",
+    "build": "tsc -p tsconfig.json && npm run build:logo-engine",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "npm run build && node --test dist/test/*.test.js",
     "daemon": "node dist/daemon.js",
@@ -25,7 +26,9 @@
     "zod": "^3.25.76"
   },
   "devDependencies": {
+    "@pilio/gemini-watermark-remover": "1.0.48",
     "@types/node": "^24.0.0",
+    "esbuild": "0.28.2",
     "typescript": "^5.8.3"
   }
 }

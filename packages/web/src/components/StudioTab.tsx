@@ -15,6 +15,7 @@ import {
   Clapperboard,
   CopyPlus,
   Download,
+  Eye,
   Film,
   FolderOpen,
   Image as ImageIcon,
@@ -24,6 +25,7 @@ import {
   Power,
   RefreshCw,
   RotateCcw,
+  Sparkles,
   Square,
   Trash2,
   Upload,
@@ -33,6 +35,7 @@ import { getDesktopBridge } from '../desktop.ts';
 import { tr, type Locale } from '../i18n.ts';
 
 interface FrameRef {
+  assetId?: string;
   filePath: string;
   fileName: string;
   previewUrl: string;
@@ -74,6 +77,8 @@ interface StudioTabProps {
   onUseAsStartFrame: (asset: MediaAsset) => void;
   onAddAsIngredient: (asset: MediaAsset) => void;
   composerSeed: ComposerSeed | null;
+  logoRemovalAvailable: boolean;
+  onAssetUpdated: (asset: MediaAsset) => void;
 }
 
 type QueueFilter = 'all' | 'active' | 'done' | 'failed';
@@ -166,6 +171,8 @@ export function StudioTab({
   onUseAsStartFrame,
   onAddAsIngredient,
   composerSeed,
+  logoRemovalAvailable,
+  onAssetUpdated,
 }: StudioTabProps) {
   const [prompt, setPrompt] = useState('');
   const [model, setModel] = useState<FlowModel>('auto');
@@ -173,6 +180,7 @@ export function StudioTab({
   const [outputCount, setOutputCount] = useState<number>(1);
   const [projectUrl, setProjectUrl] = useState('');
   const [timeoutSec, setTimeoutSec] = useState<number>(420);
+  const [removeLogoMode, setRemoveLogoMode] = useState<'default' | 'on' | 'off'>('default');
   const [showAdvanced, setShowAdvanced] = useState(false);
 
   const [submitting, setSubmitting] = useState(false);
@@ -180,6 +188,8 @@ export function StudioTab({
   const [dragTarget, setDragTarget] = useState<'start' | 'end' | 'ingredient' | null>(null);
   const [busyTaskAction, setBusyTaskAction] = useState<string | null>(null);
   const [selectedAssetIndex, setSelectedAssetIndex] = useState(0);
+  const [showingOriginal, setShowingOriginal] = useState(false);
+  const [logoBusyAssetId, setLogoBusyAssetId] = useState<string | null>(null);
   const [queueFilter, setQueueFilter] = useState<QueueFilter>('all');
   const [logsExpanded, setLogsExpanded] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -224,10 +234,17 @@ export function StudioTab({
 
   useEffect(() => {
     setSelectedAssetIndex(0);
+    setShowingOriginal(false);
     if (selectedTask) {
       setLogsExpanded(['running', 'downloading', 'failed', 'needs_user_action'].includes(selectedTask.status));
     }
   }, [selectedTask?.id, selectedTask?.status]);
+
+  useEffect(() => {
+    if (!previewAsset?.originalFileUrl) {
+      setShowingOriginal(false);
+    }
+  }, [previewAsset?.id, previewAsset?.originalFileUrl]);
 
   useEffect(() => {
     if (!isSelectedActive) return;
@@ -331,6 +348,7 @@ export function StudioTab({
           outputCount,
           timeoutSec: clampedTimeout,
           autoDownload: true,
+          ...(removeLogoMode === 'default' ? {} : { removeLogo: removeLogoMode === 'on' }),
         },
       });
       onTaskCreated(task);
@@ -407,6 +425,41 @@ export function StudioTab({
     } finally {
       setBusyTaskAction(null);
     }
+  }
+
+  async function handleRemoveAssetLogo(asset: MediaAsset) {
+    setFeedback(null);
+    setLogoBusyAssetId(asset.id);
+    try {
+      const res = await api.removeAssetLogo(asset.id);
+      onAssetUpdated(res.asset);
+    } catch (err) {
+      setFeedback({ kind: 'error', text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setLogoBusyAssetId(null);
+    }
+  }
+
+  async function handleRestoreOriginal(asset: MediaAsset) {
+    setFeedback(null);
+    setLogoBusyAssetId(asset.id);
+    try {
+      const res = await api.restoreAssetOriginal(asset.id);
+      setShowingOriginal(false);
+      onAssetUpdated(res.asset);
+    } catch (err) {
+      setFeedback({ kind: 'error', text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setLogoBusyAssetId(null);
+    }
+  }
+
+  function logoStatusLabel(asset: MediaAsset): string | null {
+    if (asset.logoState === 'pending') return tr(lang, 'logoPending');
+    if (asset.logoState === 'removed') return tr(lang, 'logoRemoved');
+    if (asset.logoState === 'none') return tr(lang, 'logoNone');
+    if (asset.logoState === 'failed') return tr(lang, 'logoFailed');
+    return null;
   }
 
   function handleLoadTaskIntoComposer(task: TaskRecord) {
@@ -709,6 +762,18 @@ export function StudioTab({
                     onChange={(e) => setTimeoutSec(Number(e.target.value))}
                   />
                 </label>
+                <label className="field">
+                  <span className="field-label">{tr(lang, 'removeLogoOptionLabel')}</span>
+                  <select
+                    className="select"
+                    value={removeLogoMode}
+                    onChange={(e) => setRemoveLogoMode(e.target.value as 'default' | 'on' | 'off')}
+                  >
+                    <option value="default">{tr(lang, 'removeLogoOptionDefault')}</option>
+                    <option value="on">{tr(lang, 'removeLogoOptionOn')}</option>
+                    <option value="off">{tr(lang, 'removeLogoOptionOff')}</option>
+                  </select>
+                </label>
               </div>
             )}
           </div>
@@ -739,21 +804,23 @@ export function StudioTab({
           <div className="monitor-frame">
             <div className="monitor-stage">
               {previewAsset ? (
-                previewAsset.kind === 'video' ? (
-                  <video
-                    key={previewAsset.id}
-                    controls
-                    playsInline
-                    preload="metadata"
-                    src={api.withTokenQuery(previewAsset.fileUrl)}
-                  />
-                ) : (
-                  <img
-                    key={previewAsset.id}
-                    src={api.withTokenQuery(previewAsset.fileUrl)}
-                    alt={selectedTask?.prompt ?? previewAsset.fileName}
-                  />
-                )
+                (() => {
+                  const useOrig = showingOriginal && Boolean(previewAsset.originalFileUrl);
+                  const mediaSrc = api.withTokenQuery(
+                    useOrig ? previewAsset.originalFileUrl! : previewAsset.fileUrl,
+                    useOrig ? previewAsset.originalSha256?.slice(0, 8) : previewAsset.sha256.slice(0, 8)
+                  );
+                  const mediaKey = `${previewAsset.id}-${useOrig ? 'orig' : previewAsset.sha256.slice(0, 8)}`;
+                  return previewAsset.kind === 'video' ? (
+                    <video key={mediaKey} controls playsInline preload="metadata" src={mediaSrc} />
+                  ) : (
+                    <img
+                      key={mediaKey}
+                      src={mediaSrc}
+                      alt={selectedTask?.prompt ?? previewAsset.fileName}
+                    />
+                  );
+                })()
               ) : selectedTask?.actionRequired?.screenshotUrl ? (
                 <img
                   src={api.withTokenQuery(selectedTask.actionRequired.screenshotUrl)}
@@ -825,9 +892,16 @@ export function StudioTab({
                     onClick={() => setSelectedAssetIndex(index)}
                   >
                     {asset.kind === 'video' ? (
-                      <video muted preload="metadata" src={api.withTokenQuery(asset.fileUrl)} />
+                      <video
+                        muted
+                        preload="metadata"
+                        src={api.withTokenQuery(asset.fileUrl, asset.sha256.slice(0, 8))}
+                      />
                     ) : (
-                      <img src={api.withTokenQuery(asset.fileUrl)} alt={`Output ${index + 1}`} />
+                      <img
+                        src={api.withTokenQuery(asset.fileUrl, asset.sha256.slice(0, 8))}
+                        alt={`Output ${index + 1}`}
+                      />
                     )}
                     <span>
                       {index + 1} / {taskAssets.length}
@@ -847,7 +921,16 @@ export function StudioTab({
                     {selectedTask.status.replace(/_/g, ' ')}
                     {taskAssets.length > 1 ? ` · ${safeAssetIndex + 1}/${taskAssets.length}` : ''}
                     {previewAsset ? ` · ${formatBytes(previewAsset.bytes)}` : ''}
+                    {previewAsset && logoStatusLabel(previewAsset) ? ` · ${logoStatusLabel(previewAsset)}` : ''}
+                    {previewAsset && showingOriginal && previewAsset.originalFileUrl
+                      ? ` (${tr(lang, 'viewOriginalBtn')})`
+                      : ''}
                   </p>
+                  {previewAsset?.logoNote && (
+                    <p className="meta-text" style={{ color: previewAsset.logoState === 'failed' ? 'var(--warn)' : 'var(--muted)', marginTop: 4 }}>
+                      {previewAsset.logoNote}
+                    </p>
+                  )}
                   {selectedTask.error && (
                     <p className="meta-text" style={{ color: 'var(--err)', marginTop: 6 }}>
                       {selectedTask.error.code}: {selectedTask.error.message}
@@ -909,6 +992,40 @@ export function StudioTab({
                   )}
                   {previewAsset && (
                     <>
+                      {previewAsset.logoState !== 'removed' &&
+                        previewAsset.logoState !== 'pending' &&
+                        logoRemovalAvailable && (
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            disabled={logoBusyAssetId === previewAsset.id}
+                            onClick={() => void handleRemoveAssetLogo(previewAsset)}
+                          >
+                            <Sparkles size={13} />
+                            {tr(lang, 'removeLogoBtn')}
+                          </button>
+                        )}
+                      {previewAsset.logoState === 'removed' && previewAsset.originalFileUrl && (
+                        <>
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={() => setShowingOriginal((v) => !v)}
+                          >
+                            <Eye size={13} />
+                            {showingOriginal ? tr(lang, 'viewCleanedBtn') : tr(lang, 'viewOriginalBtn')}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            disabled={logoBusyAssetId === previewAsset.id}
+                            onClick={() => void handleRestoreOriginal(previewAsset)}
+                          >
+                            <RotateCcw size={13} />
+                            {tr(lang, 'restoreOriginalBtn')}
+                          </button>
+                        </>
+                      )}
                       {previewAsset.kind === 'image' && (
                         <>
                           <button
@@ -948,7 +1065,7 @@ export function StudioTab({
                       )}
                       <a
                         className="btn btn-sm"
-                        href={api.withTokenQuery(previewAsset.fileUrl)}
+                        href={api.withTokenQuery(previewAsset.fileUrl, previewAsset.sha256.slice(0, 8))}
                         download={previewAsset.fileName}
                       >
                         <Download size={13} />
@@ -1069,12 +1186,12 @@ export function StudioTab({
                                     className="task-thumb"
                                     muted
                                     preload="metadata"
-                                    src={api.withTokenQuery(thumb.fileUrl)}
+                                    src={api.withTokenQuery(thumb.fileUrl, thumb.sha256.slice(0, 8))}
                                   />
                                 ) : (
                                   <img
                                     className="task-thumb"
-                                    src={api.withTokenQuery(thumb.fileUrl)}
+                                    src={api.withTokenQuery(thumb.fileUrl, thumb.sha256.slice(0, 8))}
                                     alt=""
                                     loading="lazy"
                                   />

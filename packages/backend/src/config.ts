@@ -18,6 +18,22 @@ export function checkCdpPort(port: number, httpPort?: number) {
   return port;
 }
 
+function resolveLogoEngineDir(env: NodeJS.ProcessEnv): string {
+  if (env.FLOW_LOGO_ENGINE_DIR) return path.resolve(env.FLOW_LOGO_ENGINE_DIR);
+  const sibling = path.resolve(import.meta.dirname, 'logo-engine');
+  if (existsSync(path.join(sibling, 'video-preview.html'))) return sibling;
+  const distSibling = path.resolve(import.meta.dirname, '..', 'dist', 'logo-engine');
+  if (existsSync(path.join(distSibling, 'video-preview.html'))) return distSibling;
+  const resourcesPath = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
+  if (resourcesPath) {
+    const packaged = path.join(resourcesPath, 'logo-engine');
+    if (existsSync(path.join(packaged, 'video-preview.html'))) return packaged;
+  }
+  const parentPackaged = path.resolve(import.meta.dirname, '..', 'logo-engine');
+  if (existsSync(path.join(parentPackaged, 'video-preview.html'))) return parentPackaged;
+  return sibling;
+}
+
 export function resolveConfig(env: NodeJS.ProcessEnv = process.env) {
   const dataDir = path.resolve(env.FLOW_DATA_DIR || path.join(homedir(), '.google-flow-bridge'));
   const port = Number(env.FLOW_PORT || DEFAULT_DAEMON_PORT);
@@ -26,6 +42,7 @@ export function resolveConfig(env: NodeJS.ProcessEnv = process.env) {
     dataDir, host: '127.0.0.1' as const, port,
     defaultCdpPort: checkCdpPort(Number(env.FLOW_CDP_PORT || DEFAULT_CDP_PORT), port),
     webDistDir: env.FLOW_WEB_DIST_DIR ? path.resolve(env.FLOW_WEB_DIST_DIR) : path.resolve(import.meta.dirname, '../../web/dist'),
+    logoEngineDir: resolveLogoEngineDir(env),
     tokenFile: path.join(dataDir, 'daemon.token'),
     lockFile: path.join(dataDir, 'daemon.lock.json'),
     dbFile: path.join(dataDir, 'flow-bridge.db'),

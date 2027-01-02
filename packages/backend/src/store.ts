@@ -3,10 +3,11 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
-  CreateProfileInputSchema, CreateTaskInputSchema, DEFAULT_SELECTOR_REGISTRY, mergeSelectorRegistry,
-  ProfileRecordSchema, SelectorOverridesSchema, TaskRecordSchema, UploadRecordSchema,
-  type MediaAsset, type ProfileRecord, type SelectorOverrides, type SseEvent, type SseEventType,
-  type TaskRecord, type TaskStatus, type UploadRecord,
+  CreateProfileInputSchema, CreateTaskInputSchema, DaemonSettingsSchema, DEFAULT_SELECTOR_REGISTRY,
+  MediaAssetSchema, mergeSelectorRegistry, ProfileRecordSchema, SelectorOverridesSchema, TaskRecordSchema,
+  UpdateDaemonSettingsInputSchema, UploadRecordSchema,
+  type DaemonSettings, type LogoState, type MediaAsset, type ProfileRecord, type SelectorOverrides,
+  type SseEvent, type SseEventType, type TaskRecord, type TaskStatus, type UploadRecord,
 } from '@flow-studio/protocol';
 import { atomicJson, checkCdpPort, InputError, type Config } from './config.js';
 
@@ -35,6 +36,7 @@ export class Store {
       CREATE TABLE IF NOT EXISTS idempotency_keys(key TEXT PRIMARY KEY, task TEXT REFERENCES tasks(id) ON DELETE CASCADE, input TEXT);
       CREATE TABLE IF NOT EXISTS uploads(id TEXT PRIMARY KEY, json TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS submissions(task TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE, json TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, json TEXT NOT NULL);
     `);
     if (!this.listProfiles().length)
       this.createProfile({ id: 'default', label: 'Default Profile', cdpPort: config.defaultCdpPort });
@@ -213,10 +215,55 @@ export class Store {
     if (!row) throw new InputError('Asset not found', 404);
     return this.hydrateAsset(row);
   }
+  assetOrNull(id: string) {
+    const row = this.db.prepare(`SELECT a.json AS json, json_extract(t.json, '$.prompt') AS prompt, json_extract(t.json, '$.workflow') AS workflow
+      FROM assets a LEFT JOIN tasks t ON t.id = a.task WHERE a.id=?`).get(id);
+    return row ? this.hydrateAsset(row) : null;
+  }
+  updateAsset(id: string, mutate: (current: MediaAsset) => MediaAsset | null): MediaAsset | null {
+    return this.transaction(() => {
+      const current = this.assetOrNull(id);
+      if (!current) return null;
+      const next = mutate(current);
+      if (!next) return null;
+      const validated = MediaAssetSchema.parse(next);
+      this.db.prepare('UPDATE assets SET json=? WHERE id=?').run(JSON.stringify(validated), id);
+      return this.asset(id);
+    });
+  }
+  updateAssetLogoState(
+    id: string,
+    patch: { logoState?: LogoState; logoNote?: string; logoAttempts?: number }
+  ): MediaAsset | null {
+    return this.updateAsset(id, current => {
+      const next: MediaAsset = { ...current };
+      if ('logoState' in patch) next.logoState = patch.logoState;
+      if ('logoNote' in patch) next.logoNote = patch.logoNote;
+      if ('logoAttempts' in patch) next.logoAttempts = patch.logoAttempts;
+      return next;
+    });
+  }
+  pendingLogoAssets(): MediaAsset[] {
+    return this.db.prepare(`SELECT a.json AS json, json_extract(t.json, '$.prompt') AS prompt, json_extract(t.json, '$.workflow') AS workflow
+      FROM assets a LEFT JOIN tasks t ON t.id = a.task
+      WHERE json_extract(a.json, '$.logoState') = 'pending'
+      ORDER BY a.rowid ASC`).all().map(row => this.hydrateAsset(row));
+  }
   deleteAsset(id: string) {
     const asset = this.asset(id);
     this.db.prepare('DELETE FROM assets WHERE id=?').run(id);
     return asset;
+  }
+  settings(): DaemonSettings {
+    const row = this.db.prepare('SELECT json FROM settings WHERE key=?').get('daemon');
+    return row ? DaemonSettingsSchema.parse(decode(row)) : DaemonSettingsSchema.parse({});
+  }
+  saveSettings(value: unknown): DaemonSettings {
+    const patch = UpdateDaemonSettingsInputSchema.parse(value);
+    const next = DaemonSettingsSchema.parse({ ...this.settings(), ...patch });
+    this.db.prepare('INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET json=excluded.json')
+      .run('daemon', JSON.stringify(next));
+    return next;
   }
   addUpload(value: UploadRecord) {
     const upload = UploadRecordSchema.parse(value);
@@ -229,8 +276,12 @@ export class Store {
     return decode<UploadRecord>(row);
   }
   resolveUpload(value: string) {
-    const asset = this.db.prepare("SELECT json FROM assets WHERE id=? AND kind='image'").get(path.parse(value).name);
-    if (asset && decode<MediaAsset>(asset).filePath === value) return value;
+    const stem = path.parse(value).name.replace(/\.clean(?:\.[0-9a-f]{8})?$/i, '');
+    const asset = this.db.prepare("SELECT json FROM assets WHERE id=? AND kind='image'").get(stem);
+    if (asset) {
+      const rec = decode<MediaAsset>(asset);
+      if (rec.filePath === value || rec.originalFilePath === value) return value;
+    }
     const upload = this.upload(path.parse(value).name);
     if (value !== upload.uploadId && value !== upload.filePath) throw new InputError('Use a registered upload');
     return upload.filePath;

@@ -1,6 +1,7 @@
 import type {
   CreateProfileInput,
   CreateTaskInput,
+  DaemonSettingsResponse,
   DomProbeResult,
   HealthResponse,
   LaunchProfileInput,
@@ -11,6 +12,7 @@ import type {
   SelectorRegistry,
   SseEvent,
   TaskRecord,
+  UpdateDaemonSettingsInput,
   UploadRecord,
 } from '@flow-studio/protocol';
 
@@ -61,11 +63,14 @@ export class FlowApiClient {
     return this.token;
   }
 
-  withTokenQuery(path: string): string {
+  withTokenQuery(path: string, versionTag?: string): string {
     const clean = path.startsWith('http') ? path : `${this.baseUrl}${path}`;
-    if (!this.token) return clean;
-    const sep = clean.includes('?') ? '&' : '?';
-    return `${clean}${sep}token=${encodeURIComponent(this.token)}`;
+    const [base, existingQuery] = clean.split('?', 2);
+    const params = new URLSearchParams(existingQuery ?? '');
+    if (this.token) params.set('token', this.token);
+    if (versionTag) params.set('v', versionTag);
+    const qs = params.toString();
+    return qs ? `${base}?${qs}` : base;
   }
 
   private async request<T>(path: string, init: RequestInit = {}, authenticated = true): Promise<T> {
@@ -101,6 +106,17 @@ export class FlowApiClient {
 
   getHealth(): Promise<HealthResponse> {
     return this.request<HealthResponse>('/api/v1/health', {}, false);
+  }
+
+  getSettings(): Promise<DaemonSettingsResponse> {
+    return this.request<DaemonSettingsResponse>('/api/v1/settings');
+  }
+
+  updateSettings(input: UpdateDaemonSettingsInput): Promise<DaemonSettingsResponse> {
+    return this.request<DaemonSettingsResponse>('/api/v1/settings', {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    });
   }
 
   listProfiles(): Promise<{ profiles: ProfileRecord[] }> {
@@ -237,6 +253,20 @@ export class FlowApiClient {
     );
   }
 
+  removeAssetLogo(assetId: string): Promise<{ asset: MediaAsset; queued: boolean }> {
+    return this.request<{ asset: MediaAsset; queued: boolean }>(
+      `/api/v1/assets/${encodeURIComponent(assetId)}/remove-logo`,
+      { method: 'POST' }
+    );
+  }
+
+  restoreAssetOriginal(assetId: string): Promise<{ asset: MediaAsset }> {
+    return this.request<{ asset: MediaAsset }>(
+      `/api/v1/assets/${encodeURIComponent(assetId)}/restore-original`,
+      { method: 'POST' }
+    );
+  }
+
   probeDom(profileId: string, selectorKey?: string): Promise<DomProbeResult> {
     const qs = new URLSearchParams({ profileId });
     if (selectorKey) qs.set('selectorKey', selectorKey);
@@ -291,7 +321,9 @@ export class FlowApiClient {
       'task.failed',
       'task.canceled',
       'task.deleted',
+      'asset.updated',
       'asset.deleted',
+      'settings.updated',
       'selector.degraded',
       'extension.heartbeat',
     ] as const;

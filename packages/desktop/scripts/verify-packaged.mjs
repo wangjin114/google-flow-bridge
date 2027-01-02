@@ -42,6 +42,19 @@ assert.equal(
   `Bundled playwright-core missing from packaged resources: ${bundledPlaywrightPkg}`
 );
 
+const bundledLogoEngine = path.join(sourceUnpackedDir, 'resources', 'logo-engine', 'video-preview.html');
+const bundledLogoImage = path.join(sourceUnpackedDir, 'resources', 'logo-engine', 'logo-image.js');
+assert.equal(
+  existsSync(bundledLogoEngine),
+  true,
+  `Bundled logo engine missing from packaged resources: ${bundledLogoEngine}`
+);
+assert.equal(
+  existsSync(bundledLogoImage),
+  true,
+  `Bundled image logo engine missing from packaged resources: ${bundledLogoImage}`
+);
+
 // Copy unpacked app completely outside the monorepo tree so Node ESM resolution cannot walk up to repo node_modules
 const isolatedInstallRoot = mkdtempSync(path.join(tmpdir(), 'flow-studio-isolated-app-'));
 const unpackedDir = path.join(isolatedInstallRoot, 'Flow Studio');
@@ -50,6 +63,7 @@ cpSync(sourceUnpackedDir, unpackedDir, { recursive: true, dereference: true });
 const unpackedExe = path.join(unpackedDir, 'Flow Studio.exe');
 const packagedMcpEntry = path.join(unpackedDir, 'resources', 'backend', 'mcp.js');
 const packagedWebDir = path.join(unpackedDir, 'resources', 'web');
+const packagedLogoEngineDir = path.join(unpackedDir, 'resources', 'logo-engine');
 
 async function freePort() {
   const srv = createServer();
@@ -150,6 +164,7 @@ try {
         FLOW_PORT: String(externalPort),
         FLOW_CDP_PORT: String(externalCdpPort),
         FLOW_WEB_DIST_DIR: packagedWebDir,
+        FLOW_LOGO_ENGINE_DIR: packagedLogoEngineDir,
       },
       stderr: 'pipe',
     });
@@ -157,12 +172,12 @@ try {
     try {
       await mcpClient.connect(transport);
       const { tools } = await mcpClient.listTools();
-      assert.equal(tools.length, 9, 'packaged MCP server must expose all 9 Flow tools');
+      assert.equal(tools.length, 10, 'packaged MCP server must expose all 10 Flow tools');
       const statusRes = await mcpClient.callTool({ name: 'flow_status', arguments: {} });
       assert.ok(!statusRes.isError, JSON.stringify(statusRes.content));
       const parsed = JSON.parse(statusRes.content[0].text);
       assert.equal(parsed.profile.id, 'default');
-      console.log('PASS [3/3] Isolated packaged MCP stdio via Flow Studio.exe verified (9 tools, flow_status ok)');
+      console.log('PASS [3/3] Isolated packaged MCP stdio via Flow Studio.exe verified (10 tools, flow_status ok)');
     } finally {
       await mcpClient.close();
       await delay(300);

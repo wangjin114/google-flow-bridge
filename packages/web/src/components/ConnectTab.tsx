@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import type { McpConfigResponse } from '@flow-studio/protocol';
-import { Check, Copy, ExternalLink, FileText, FolderOpen, Monitor, RefreshCw, RotateCw } from 'lucide-react';
+import type { DaemonSettingsResponse, McpConfigResponse } from '@flow-studio/protocol';
+import { Check, Copy, ExternalLink, FileText, FolderOpen, Monitor, RefreshCw, RotateCw, Sparkles } from 'lucide-react';
 import type { FlowApiClient } from '../api.ts';
 import {
   getDesktopBridge,
@@ -13,15 +13,19 @@ import { tr, type Locale } from '../i18n.ts';
 interface ConnectTabProps {
   api: FlowApiClient;
   lang: Locale;
+  daemonSettings: DaemonSettingsResponse | null;
+  onSettingsChange: (next: DaemonSettingsResponse) => void;
 }
 
 type ClientTab = 't3' | 'claude' | 'codex' | 'cli';
 
-export function ConnectTab({ api, lang }: ConnectTabProps) {
+export function ConnectTab({ api, lang, daemonSettings, onSettingsChange }: ConnectTabProps) {
   const [mcpConfig, setMcpConfig] = useState<McpConfigResponse | null>(null);
   const [activeTab, setActiveTab] = useState<ClientTab>('t3');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [settingsBusy, setSettingsBusy] = useState(false);
+  const [settingsError, setSettingsError] = useState<string | null>(null);
   const [desktopStatus, setDesktopStatus] = useState<DesktopStatusPayload | null>(null);
   const [desktopMessage, setDesktopMessage] = useState<{ kind: 'info' | 'error'; text: string } | null>(null);
   const [restarting, setRestarting] = useState(false);
@@ -43,6 +47,19 @@ export function ConnectTab({ api, lang }: ConnectTabProps) {
     void desktop.getDesktopStatus().then(setDesktopStatus).catch(() => {});
     return desktop.onDesktopStatus(setDesktopStatus);
   }, [desktop]);
+
+  async function handleToggleRemoveLogo(enabled: boolean) {
+    setSettingsBusy(true);
+    setSettingsError(null);
+    try {
+      const next = await api.updateSettings({ removeLogo: enabled });
+      onSettingsChange(next);
+    } catch (err) {
+      setSettingsError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSettingsBusy(false);
+    }
+  }
 
   async function handleToggleTray(enabled: boolean) {
     if (!desktop) return;
@@ -281,7 +298,56 @@ export function ConnectTab({ api, lang }: ConnectTabProps) {
                 {copiedKey === 'token' ? <Check size={14} /> : <Copy size={14} />}
                 {copiedKey === 'token' ? tr(lang, 'tokenCopied') : tr(lang, 'copyToken')}
               </button>
-              {desktop && (
+              <section className="panel" style={{ gridColumn: '1 / -1' }}>
+        <div className="panel-section">
+          <div className="section-header">
+            <div>
+              <h2 style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <Sparkles size={17} />
+                {tr(lang, 'mediaSettingsTitle')}
+              </h2>
+              <p className="meta-text" style={{ marginTop: 4 }}>
+                {tr(lang, 'mediaSettingsSubtitle')}
+              </p>
+            </div>
+            <span
+              className={`session-status ${daemonSettings?.capabilities.logoRemovalAvailable ? 'ready' : 'warn'}`}
+            >
+              <span className="status-dot" aria-hidden="true" />
+              <span>
+                {daemonSettings?.capabilities.logoRemovalAvailable
+                  ? tr(lang, 'logoEngineReady')
+                  : tr(lang, 'logoEngineUnavailable')}
+              </span>
+            </span>
+          </div>
+
+          <div className="form-stack">
+            <div className="setting-row">
+              <div>
+                <h3 style={{ marginBottom: 2 }}>{tr(lang, 'removeLogoLabel')}</h3>
+                <p className="meta-text">{tr(lang, 'removeLogoDesc')}</p>
+              </div>
+              <label className="toggle-switch">
+                <input
+                  type="checkbox"
+                  disabled={settingsBusy || !daemonSettings}
+                  checked={daemonSettings?.settings.removeLogo ?? true}
+                  onChange={(e) => void handleToggleRemoveLogo(e.target.checked)}
+                />
+                <span className="toggle-slider" />
+              </label>
+            </div>
+            {settingsError && (
+              <p className="meta-text" style={{ color: 'var(--err)' }}>
+                {settingsError}
+              </p>
+            )}
+          </div>
+        </div>
+      </section>
+
+      {desktop && (
                 <button
                   type="button"
                   className="btn btn-sm"
@@ -296,6 +362,55 @@ export function ConnectTab({ api, lang }: ConnectTabProps) {
                 </button>
               )}
             </div>
+          </div>
+        </div>
+      </section>
+
+      <section className="panel" style={{ gridColumn: '1 / -1' }}>
+        <div className="panel-section">
+          <div className="section-header">
+            <div>
+              <h2 style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <Sparkles size={17} />
+                {tr(lang, 'mediaSettingsTitle')}
+              </h2>
+              <p className="meta-text" style={{ marginTop: 4 }}>
+                {tr(lang, 'mediaSettingsSubtitle')}
+              </p>
+            </div>
+            <span
+              className={`session-status ${daemonSettings?.capabilities.logoRemovalAvailable ? 'ready' : 'warn'}`}
+            >
+              <span className="status-dot" aria-hidden="true" />
+              <span>
+                {daemonSettings?.capabilities.logoRemovalAvailable
+                  ? tr(lang, 'logoEngineReady')
+                  : tr(lang, 'logoEngineUnavailable')}
+              </span>
+            </span>
+          </div>
+
+          <div className="form-stack">
+            <div className="setting-row">
+              <div>
+                <h3 style={{ marginBottom: 2 }}>{tr(lang, 'removeLogoLabel')}</h3>
+                <p className="meta-text">{tr(lang, 'removeLogoDesc')}</p>
+              </div>
+              <label className="toggle-switch">
+                <input
+                  type="checkbox"
+                  disabled={settingsBusy || !daemonSettings}
+                  checked={daemonSettings?.settings.removeLogo ?? true}
+                  onChange={(e) => void handleToggleRemoveLogo(e.target.checked)}
+                />
+                <span className="toggle-slider" />
+              </label>
+            </div>
+            {settingsError && (
+              <p className="meta-text" style={{ color: 'var(--err)' }}>
+                {settingsError}
+              </p>
+            )}
           </div>
         </div>
       </section>

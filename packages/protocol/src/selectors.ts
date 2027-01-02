@@ -225,15 +225,15 @@ export const DEFAULT_SELECTOR_REGISTRY: SelectorRegistry = {
     required: false,
     strategies: [
       { type: 'role', role: 'button', nameRegex: 'download|export|下载|导出' },
-      { type: 'css', value: 'a[download], button[aria-label*="Download" i]' },
+      { type: 'css', value: 'a[download], button.download-button, button[aria-label*="Download" i], button[aria-label*="下载"]' },
     ],
   },
   result_video: {
     key: 'result_video',
-    description: 'Generated video element rendered in the Flow workspace',
+    description: 'Generated video element or video grid card rendered in the Flow workspace',
     required: false,
     strategies: [
-      { type: 'css', value: 'video[src], video source[src]' },
+      { type: 'css', value: 'video[src], video source[src], flow-grid-tile-container:has(button:has-text("play_circle")) img[src], flow-grid-tile-container:has(mat-icon:has-text("play_circle")) img[src]' },
       { type: 'css', value: 'video' },
     ],
   },
@@ -242,6 +242,7 @@ export const DEFAULT_SELECTOR_REGISTRY: SelectorRegistry = {
     description: 'Generated high-resolution image element rendered in the Flow workspace',
     required: false,
     strategies: [
+      { type: 'css', value: 'flow-grid-tile-container:not(:has(button:has-text("play_circle"))):not(:has(mat-icon:has-text("play_circle"))):not(:has(video)) img[src]' },
       { type: 'css', value: 'img[src*="googleusercontent"], img[src*="storage.googleapis.com"], img[src^="blob:"]' },
       { type: 'css', value: 'main img[src]' },
     ],

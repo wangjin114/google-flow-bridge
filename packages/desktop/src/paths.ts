@@ -13,6 +13,7 @@ export interface DesktopPaths {
   daemonUrl: string;
   daemonEntry: string;
   webDistDir: string;
+  logoEngineDir: string;
   extensionDir: string;
   iconsDir: string;
   cliBinPath: string | null;
@@ -53,6 +54,7 @@ export function resolveDesktopPaths(isPackaged: boolean, env: NodeJS.ProcessEnv 
 
   let daemonEntry: string;
   let webDistDir: string;
+  let logoEngineDir: string;
   let extensionDir: string;
   let iconsDir: string;
   let cliBinPath: string | null = null;
@@ -61,6 +63,7 @@ export function resolveDesktopPaths(isPackaged: boolean, env: NodeJS.ProcessEnv 
     const res = process.resourcesPath;
     daemonEntry = path.join(res, 'backend', 'daemon.js');
     webDistDir = path.join(res, 'web');
+    logoEngineDir = path.join(res, 'logo-engine');
     extensionDir = path.join(res, 'extension');
     iconsDir = path.join(res, 'icons');
     const candidateCli = path.join(res, 'bin', process.platform === 'win32' ? 'gflow.cmd' : 'gflow');
@@ -70,6 +73,7 @@ export function resolveDesktopPaths(isPackaged: boolean, env: NodeJS.ProcessEnv 
     const repoRoot = path.resolve(desktopRoot, '../..');
     const stagedDaemon = path.join(desktopRoot, 'stage', 'backend', 'daemon.js');
     const stagedWeb = path.join(desktopRoot, 'stage', 'web');
+    const stagedLogo = path.join(desktopRoot, 'stage', 'logo-engine');
     const stagedExt = path.join(desktopRoot, 'stage', 'extension');
     const stagedCli = path.join(desktopRoot, 'stage', 'bin', process.platform === 'win32' ? 'gflow.cmd' : 'gflow');
 
@@ -79,6 +83,9 @@ export function resolveDesktopPaths(isPackaged: boolean, env: NodeJS.ProcessEnv 
     webDistDir = existsSync(path.join(stagedWeb, 'index.html'))
       ? stagedWeb
       : path.join(repoRoot, 'packages', 'web', 'dist');
+    logoEngineDir = existsSync(path.join(stagedLogo, 'video-preview.html'))
+      ? stagedLogo
+      : path.join(repoRoot, 'packages', 'backend', 'dist', 'logo-engine');
     extensionDir = existsSync(path.join(stagedExt, 'manifest.json'))
       ? stagedExt
       : path.join(repoRoot, 'packages', 'extension');
@@ -97,6 +104,7 @@ export function resolveDesktopPaths(isPackaged: boolean, env: NodeJS.ProcessEnv 
     daemonUrl: `http://127.0.0.1:${port}`,
     daemonEntry,
     webDistDir,
+    logoEngineDir,
     extensionDir,
     iconsDir,
     cliBinPath,

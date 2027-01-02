@@ -5,7 +5,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { fixture, input } from './helpers.js';
 
-test('real stdio MCP handshake, nine tools and clean JSON-RPC calls', { timeout: 20000 }, async t => {
+test('real stdio MCP handshake, ten tools and clean JSON-RPC calls', { timeout: 20000 }, async t => {
   const { config } = await fixture(t);
   const transport = new StdioClientTransport({
     command: process.execPath,
@@ -21,7 +21,7 @@ test('real stdio MCP handshake, nine tools and clean JSON-RPC calls', { timeout:
     const { tools } = await client.listTools();
     assert.deepEqual(tools.map(tool => tool.name).sort(), [
       'flow_status', 'flow_launch', 'flow_create_task', 'flow_get_task', 'flow_list_tasks',
-      'flow_control_task', 'flow_list_assets', 'flow_inspect_dom', 'flow_patch_selectors',
+      'flow_control_task', 'flow_list_assets', 'flow_remove_logo', 'flow_inspect_dom', 'flow_patch_selectors',
     ].sort());
     async function call(name: string, args: Record<string, unknown> = {}) {
       const result = await client.callTool({ name, arguments: args });

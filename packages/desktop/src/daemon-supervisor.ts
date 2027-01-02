@@ -160,6 +160,7 @@ export class DaemonSupervisor {
         FLOW_DATA_DIR: this.paths.dataDir,
         FLOW_CDP_PORT: String(this.paths.cdpPort),
         FLOW_WEB_DIST_DIR: this.paths.webDistDir,
+        FLOW_LOGO_ENGINE_DIR: this.paths.logoEngineDir,
       },
     });
     this.child = child;

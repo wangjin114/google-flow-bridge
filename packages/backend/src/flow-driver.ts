@@ -32,11 +32,56 @@ export interface FlowDriver {
 async function results(page: Page, registry: SelectorRegistry, key: string) {
   const found = await resolveChain(page, registry, key);
   if (!found) return [];
-  const items = await found.all.evaluateAll(nodes => nodes.map(node => {
-    const media = node as HTMLVideoElement | HTMLImageElement;
-    return { url: media.currentSrc || media.src, width: 'videoWidth' in media ? media.videoWidth : media.naturalWidth };
-  }));
-  return items.map((item, i) => ({ ...item, locator: found.all.nth(i) })).filter(item => item.url && item.width >= 256);
+  const items = await found.all.evaluateAll(nodes => {
+    const allTiles = Array.from(document.querySelectorAll('flow-grid-tile-container'));
+    return nodes.map((node, index) => {
+      const tile = node.closest('flow-grid-tile-container');
+      const tileIndex = tile ? allTiles.indexOf(tile) : -1;
+      const video = node.tagName === 'SOURCE' ? node.closest('video')
+        : node.tagName === 'VIDEO' ? node as HTMLVideoElement : null;
+      if (video) {
+        const source = node.tagName === 'SOURCE' ? (node as HTMLSourceElement).src : '';
+        return {
+          index,
+          tileIndex,
+          isVideo: true,
+          url: video.currentSrc || video.src || source,
+          size: Math.max(video.videoWidth, video.videoHeight),
+        };
+      }
+      const img = node as HTMLImageElement;
+      return {
+        index,
+        tileIndex,
+        isVideo: false,
+        url: img.currentSrc || img.src,
+        size: Math.max(img.naturalWidth, img.naturalHeight),
+      };
+    });
+  });
+  const valid = items
+    .filter(item => item.url && item.size >= 256)
+    .map(item => ({
+      ...item,
+      locator: found.all.nth(item.index),
+      tile: item.tileIndex >= 0 ? page.locator('flow-grid-tile-container').nth(item.tileIndex) : undefined,
+    }));
+  const deduped: typeof valid = [];
+  const byTile = new Map<number, number>();
+  for (const item of valid) {
+    if (item.tileIndex < 0) {
+      deduped.push(item);
+      continue;
+    }
+    const existingIdx = byTile.get(item.tileIndex);
+    if (existingIdx === undefined) {
+      byTile.set(item.tileIndex, deduped.length);
+      deduped.push(item);
+    } else if (item.isVideo && !deduped[existingIdx].isVideo) {
+      deduped[existingIdx] = item;
+    }
+  }
+  return deduped;
 }
 
 export class PlaywrightFlowDriver extends BrowserManager implements FlowDriver {
@@ -300,23 +345,42 @@ export class PlaywrightFlowDriver extends BrowserManager implements FlowDriver {
           if (captured.has(item.url)) continue;
           await check();
           progress('Capturing output ' + (assets.length + 1), { status: 'downloading' });
-          const button = await this.downloadControl(page, item.locator, registry, fresh.length);
-          const tiers: [MediaAsset['capturedVia'], () => Promise<Buffer | undefined>][] = [
-            ['network_url', async () => watcher.urls.has(item.url) ? networkBytes(page, item.url) : undefined],
-            ['playwright_download', async () => button ? downloadBytes(page, button, signal) : undefined],
-            ['cdp_body', () => elementBytes(page, item.url)],
-          ];
-          for (const [via, read] of tiers) {
-            await check();
-            const data = await read().catch(() => undefined);
-            if (!data || !detectMime(data)?.startsWith(kind + '/')) continue;
-            captured.add(item.url);
-            if (assets.some(a => a.sha256 === digest(data))) break;
-            await check();
-            const asset = await writeAsset(this.store.config, { ...task, projectUrl: flowUrl(page.url()) }, data, via, item.url);
-            assets.push(asset);
-            progress('Saved output ' + assets.length, { assets });
-            break;
+          const card = await this.revealCard(page, item.tile);
+          try {
+            const control = await this.downloadControl(page, item.locator, card, registry, fresh.length);
+            const skipThumbUrl = kind === 'video' && !item.isVideo;
+            const tiers: [MediaAsset['capturedVia'], () => Promise<Buffer | undefined>][] = [
+              ['network_url', async () => !skipThumbUrl && watcher.urls.has(item.url) ? networkBytes(page, item.url, signal) : undefined],
+              ['playwright_download', async () => control ? downloadBytes(page, control.locator, signal, { kind, isActionMenu: control.isActionMenu }) : undefined],
+              ['cdp_body', async () => {
+                if (!skipThumbUrl) {
+                  const direct = await elementBytes(page, item.url);
+                  if (direct && detectMime(direct)?.startsWith(kind + '/')) return direct;
+                }
+                if (kind === 'video') {
+                  const videoSrc = await this.cardVideoUrl(card);
+                  if (videoSrc) {
+                    const viaNet = await networkBytes(page, videoSrc, signal);
+                    if (viaNet && detectMime(viaNet)?.startsWith('video/')) return viaNet;
+                    return elementBytes(page, videoSrc);
+                  }
+                }
+              }],
+            ];
+            for (const [via, read] of tiers) {
+              await check();
+              const data = await read().catch(() => undefined);
+              if (!data || !detectMime(data)?.startsWith(kind + '/')) continue;
+              captured.add(item.url);
+              if (assets.some(a => a.sha256 === digest(data))) break;
+              await check();
+              const asset = await writeAsset(this.store.config, { ...task, projectUrl: flowUrl(page.url()) }, data, via, item.url);
+              assets.push(asset);
+              progress('Saved output ' + assets.length, { assets });
+              break;
+            }
+          } finally {
+            if (card) await page.mouse.move(1, 1).catch(() => {});
           }
           await check();
           if (!captured.has(item.url)) throw new DriverError('DOWNLOAD_FAILED', 'No valid media from Flow', true);
@@ -345,13 +409,48 @@ export class PlaywrightFlowDriver extends BrowserManager implements FlowDriver {
     }
   }
 
-  private async downloadControl(page: Page, media: Locator, registry: SelectorRegistry, count: number) {
-    const card = media.locator(
+  private async revealCard(page: Page, tile?: Locator) {
+    if (!tile || !await tile.count()) return;
+    await page.bringToFront().catch(() => {});
+    await tile.scrollIntoViewIfNeeded({ timeout: 3000 }).catch(() => {});
+    await tile.hover({ timeout: 3000 }).catch(() => {});
+    return tile;
+  }
+
+  private async cardVideoUrl(card?: Locator) {
+    if (!card) return;
+    const video = card.locator('video[src], video source[src]').first();
+    await video.waitFor({ state: 'attached', timeout: 2500 }).catch(() => {});
+    if (!await video.count()) return;
+    return video.evaluate(node => {
+      const el = node.tagName === 'SOURCE' ? node.closest('video') : node as HTMLVideoElement;
+      const src = node.tagName === 'SOURCE' ? (node as HTMLSourceElement).src : '';
+      return el?.currentSrc || el?.src || src || '';
+    }).catch(() => undefined);
+  }
+
+  private async downloadControl(
+    page: Page,
+    media: Locator,
+    tile: Locator | undefined,
+    registry: SelectorRegistry,
+    count: number
+  ): Promise<{ locator: Locator; isActionMenu: boolean } | undefined> {
+    const card = tile ?? media.locator(
       'xpath=ancestor::*[.//a[@download] or .//button[contains(translate(concat(@aria-label," ",normalize-space(.)),"DOWNLOADEXPORT","downloadexport"),"download") or contains(translate(concat(@aria-label," ",normalize-space(.)),"DOWNLOADEXPORT","downloadexport"),"export") or contains(concat(@aria-label," ",normalize-space(.)),"下载") or contains(concat(@aria-label," ",normalize-space(.)),"导出")]][1]'
     );
-    const local = card.getByRole('button', { name: /download|export|下载|导出/i }).or(card.locator('a[download]'));
-    if (await local.count() === 1) return local.first();
+    const local = card.getByRole('button', { name: /download|export|下载|导出/i })
+      .or(card.locator('a[download], button.download-button'))
+      .filter({ visible: true });
+    if (await local.count() === 1) return { locator: local.first(), isActionMenu: false };
+    if (tile) {
+      const more = tile.locator('button[aria-haspopup="menu"]').filter({ visible: true });
+      const namedMore = more.filter({ hasText: /more_vert/i })
+        .or(tile.getByRole('button', { name: /more|options|更多/i }).filter({ visible: true }));
+      if (await namedMore.count()) return { locator: namedMore.first(), isActionMenu: true };
+      if (await more.count() === 1) return { locator: more.first(), isActionMenu: true };
+    }
     const global = await resolveChain(page, registry, 'download_button');
-    if (count === 1 && global?.count === 1) return global.locator;
+    if (count === 1 && global?.count === 1) return { locator: global.locator, isActionMenu: false };
   }
 }

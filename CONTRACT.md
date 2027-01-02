@@ -30,6 +30,8 @@ This document defines the shared architecture and wire contract between the loca
 | Method | Path | Description |
 | --- | --- | --- |
 | GET | `/api/v1/health` | Public health check: daemon version, uptime, port, profile summary, active task count |
+| GET | `/api/v1/settings` | Read daemon settings (`{ removeLogo }`) and local capabilities (`{ logoRemovalAvailable }`) |
+| PUT | `/api/v1/settings` | Update daemon settings (`{ removeLogo? }`) and emit `settings.updated` |
 | GET | `/api/v1/profiles` | List configured profiles and live connection/login state |
 | POST | `/api/v1/profiles` | Register a new isolated profile (`{ id, label, browserBrand?, cdpPort? }`) |
 | GET | `/api/v1/profiles/:id/status` | Probe live browser/Flow login state for a profile |
@@ -47,8 +49,11 @@ This document defines the shared architecture and wire contract between the loca
 | DELETE | `/api/v1/tasks/:id` | Delete a non-active task record and its local output directory |
 | GET | `/api/v1/assets` | List downloaded assets (`?kind=&taskId=&q=&limit=&offset=`) |
 | GET | `/api/v1/assets/:id` | Fetch a single asset record enriched with source prompt and workflow |
-| DELETE | `/api/v1/assets/:id` | Delete an asset record and its media/metadata files on disk |
+| DELETE | `/api/v1/assets/:id` | Delete an asset record and its media/original/metadata files on disk |
+| POST | `/api/v1/assets/:id/remove-logo` | Queue local visible Gemini logo removal (keeps untouched original) |
+| POST | `/api/v1/assets/:id/restore-original` | Restore the preserved original file and remove the cleaned copy |
 | GET | `/api/v1/assets/:id/file` | Stream MP4/PNG/WebP with HTTP Range (`206 Partial Content`) support |
+| GET | `/api/v1/assets/:id/original` | Stream the preserved original MP4/PNG/WebP with HTTP Range support |
 | GET | `/api/v1/assets/:id/meta` | Return asset sidecar metadata JSON |
 | GET | `/api/v1/diagnostics/dom` | Probe live Google Flow DOM against selector registry (`?profileId=&selectorKey=`) |
 | GET | `/api/v1/diagnostics/screenshot` | Return current viewport PNG (`?profileId=`) |
@@ -70,8 +75,9 @@ All MCP tools call the local daemon HTTP/SSE API (auto-starting the daemon if st
 5. `flow_list_tasks` (`status?`, `profileId?`, `limit?`)
 6. `flow_control_task` (`taskId`, `action: 'resume' | 'cancel'`)
 7. `flow_list_assets` (`kind?`, `taskId?`, `limit?`)
-8. `flow_inspect_dom` (`profileId?`, `selectorKey?`)
-9. `flow_patch_selectors` (`overrides`, `validate?`, `profileId?`)
+8. `flow_remove_logo` (`assetId`, `action?: 'remove' | 'restore'`, `wait?`, `timeoutSec?`)
+9. `flow_inspect_dom` (`profileId?`, `selectorKey?`)
+10. `flow_patch_selectors` (`overrides`, `validate?`, `profileId?`)
 
 ## CLI Commands (`gflow` / `npm run cli -- ...`)
 
@@ -83,5 +89,7 @@ All MCP tools call the local daemon HTTP/SSE API (auto-starting the daemon if st
 - `gflow tasks [--status <status>] [--limit 20]`
 - `gflow task <taskId>`
 - `gflow resume <taskId>` / `gflow cancel <taskId>`
+- `gflow remove-logo <assetId> [--wait]` / `gflow restore-original <assetId>`
+- `gflow settings [--remove-logo | --no-remove-logo]`
 - `gflow inspect [--profile default]`
 - `gflow mcp` (starts MCP stdio server)

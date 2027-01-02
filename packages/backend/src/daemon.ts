@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { createAdaptorServer } from '@hono/node-server';
 import { atomicJson, loadToken, resolveConfig } from './config.js';
 import { PlaywrightFlowDriver } from './flow-driver.js';
+import { createPlaywrightLogoEngine, logoEngineAvailable } from './logo-engine.js';
 import { digest } from './media-capture.js';
 import { createApp } from './server.js';
 import { Store } from './store.js';
@@ -95,7 +96,18 @@ export async function startDaemon(config = resolveConfig()) {
     config.port = (server.address() as import('node:net').AddressInfo).port;
     const token = loadToken(config);
     store = new Store(config);
-    manager = new TaskManager(store, new PlaywrightFlowDriver(store));
+    const logoEngine = logoEngineAvailable(config.logoEngineDir)
+      ? createPlaywrightLogoEngine({
+          dir: config.logoEngineDir,
+          log: (level, msg, meta) => {
+            const suffix = meta ? ' ' + JSON.stringify(meta) : '';
+            if (level === 'error') console.error('[logo-engine] ' + msg + suffix);
+            else if (level === 'warn') console.warn('[logo-engine] ' + msg + suffix);
+            else console.log('[logo-engine] ' + msg + suffix);
+          },
+        })
+      : null;
+    manager = new TaskManager(store, new PlaywrightFlowDriver(store), logoEngine);
     app = createApp(manager, token, () => { void stop(); });
     atomicJson(config.lockFile, { pid: process.pid, port: config.port, startedAt: new Date().toISOString() });
     wroteLock = true;

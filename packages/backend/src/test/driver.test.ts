@@ -8,8 +8,8 @@ import { BrowserManager, discoverBrowser, gate, resolveChain } from '../browser.
 import { PlaywrightFlowDriver, DriverError, PauseRequired } from '../flow-driver.js';
 import { Store } from '../store.js';
 import { flowUrl } from '../config.js';
-import { elementBytes } from '../media-capture.js';
-import { cleanup, input, png, tempConfig } from './helpers.js';
+import { allowedSource, downloadBytes, elementBytes, networkBytes } from '../media-capture.js';
+import { cleanup, input, mp4, png, tempConfig } from './helpers.js';
 
 test('current and legacy Flow routes are exact HTTPS origins', () => {
   for (const base of ['https://flow.google.com', 'https://flow.google', 'https://labs.google/fx/tools/flow',
@@ -376,6 +376,348 @@ test('offline composer in isolated Chromium: four modes, manual gates and no res
     `);
     await assert.rejects(driver.executeTask(store.createTask(input).task, execution), PauseRequired);
     assert.equal(await page.locator('textarea').inputValue(), input.prompt);
+  } finally {
+    await context.close();
+    store.close();
+    cleanup(config);
+  }
+});
+
+test('2026 Flow grid video tiles: quality submenu, flow-content capture, safe redirects and hover fallback', { timeout: 60000 }, async t => {
+  let executablePath: string;
+  try { executablePath = discoverBrowser('auto'); }
+  catch { return t.skip('No local Chrome or Edge available'); }
+  const config = tempConfig();
+  const store = new Store(config);
+  const context = await chromium.launchPersistentContext(path.join(config.dataDir, 'grid'), {
+    headless: true, executablePath, serviceWorkers: 'block', offline: true,
+    args: ['--disable-background-networking', '--disable-sync', '--no-first-run'],
+    env: { ...process.env, TEMP: config.dataDir, TMP: config.dataDir, TMPDIR: config.dataDir },
+  });
+  try {
+    const mp4Payload = Buffer.concat([mp4, Buffer.alloc(10240, 0x42)]);
+    await context.route('https://flow.google.com/asb/thumb-*', route =>
+      route.fulfill({ status: 200, contentType: 'image/png', body: png }));
+    await context.route('https://flow-content.google/video/*', route =>
+      route.fulfill({
+        status: 200,
+        contentType: 'video/mp4',
+        headers: { 'access-control-allow-origin': '*' },
+        body: mp4Payload,
+      }));
+    await context.route('https://flow.google.com/asb/hover-clip', route =>
+      route.fulfill({ status: 200, contentType: 'video/mp4', body: mp4Payload }));
+    await context.route('https://flow.google.com/project/grid*', route =>
+      route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: '<!doctype html><body></body>' }));
+
+    const page = context.pages()[0] ?? await context.newPage();
+    const driver = new class extends PlaywrightFlowDriver {
+      override async ensurePage() { return page; }
+    }(store);
+
+    await t.test('allowedSource and networkBytes enforce Flow allowlist, safe redirects and malformed headers', async () => {
+      assert.equal(allowedSource('https://flow-content.google/video/abc'), true);
+      assert.equal(allowedSource('https://rr1.googlevideo.com/videoplayback'), true);
+      assert.equal(allowedSource('https://evilflow-content.google/video/abc'), false);
+      assert.equal(allowedSource('http://flow-content.google/video/abc'), false);
+      assert.equal(allowedSource('https://flow-content.google:8443/video/abc'), false);
+
+      const requests: string[] = [];
+      const mockPage = {
+        context: () => ({
+          request: {
+            get: async (url: string) => {
+              requests.push(url);
+              if (url === 'https://flow.google.com/asb/redirect-ok') {
+                return { status: () => 302, ok: () => false, headers: () => ({ location: 'https://rr1.googlevideo.com/videoplayback' }), body: async () => Buffer.alloc(0), dispose: async () => {} };
+              }
+              if (url === 'https://rr1.googlevideo.com/videoplayback') {
+                return { status: () => 200, ok: () => true, headers: () => ({ 'content-type': 'video/mp4' }), body: async () => mp4Payload, dispose: async () => {} };
+              }
+              if (url === 'https://flow.google.com/asb/redirect-evil') {
+                return { status: () => 302, ok: () => false, headers: () => ({ location: 'https://evil.example/steal.mp4' }), body: async () => Buffer.alloc(0), dispose: async () => {} };
+              }
+              if (url === 'https://flow.google.com/asb/redirect-bad') {
+                return { status: () => 302, ok: () => false, headers: () => ({ location: 'http://[::1' }), body: async () => Buffer.alloc(0), dispose: async () => {} };
+              }
+              return { status: () => 404, ok: () => false, headers: () => ({}), body: async () => Buffer.alloc(0), dispose: async () => {} };
+            },
+          },
+        }),
+      } as unknown as import('playwright-core').Page;
+
+      const ok = await networkBytes(mockPage, 'https://flow.google.com/asb/redirect-ok');
+      assert.equal(ok?.length, mp4Payload.length);
+      assert.equal(await networkBytes(mockPage, 'https://flow.google.com/asb/redirect-evil'), undefined);
+      assert.equal(requests.includes('https://evil.example/steal.mp4'), false);
+      assert.equal(await networkBytes(mockPage, 'https://flow.google.com/asb/redirect-bad'), undefined);
+    });
+
+    await t.test('result_image excludes video poster thumbnails on mixed grids', async () => {
+      await page.goto('https://flow.google.com/project/grid');
+      await page.setContent(`
+        <main>
+          <flow-grid-tile-container aria-label="Video poster">
+            <img src="https://lh3.googleusercontent.com/video-poster">
+            <button>play_circleVideo poster</button>
+          </flow-grid-tile-container>
+          <flow-grid-tile-container aria-label="Still image">
+            <img src="https://flow.google.com/asb/thumb-still">
+            <button aria-label="生成动画">motion_blur生成动画</button>
+          </flow-grid-tile-container>
+        </main>
+      `);
+      const hit = await resolveChain(page, store.selectors(), 'result_image');
+      assert.equal(hit?.count, 1);
+      assert.equal(await hit?.locator.getAttribute('src'), 'https://flow.google.com/asb/thumb-still');
+    });
+
+    await t.test('more_vert menu without Download never clicks Delete or Share', async () => {
+      await page.goto('https://flow.google.com/project/grid');
+      await page.setContent(`
+        <button id="more" aria-label="更多选项" aria-haspopup="menu">more_vert</button>
+        <script>
+          window.clicked = [];
+          document.querySelector('#more').onclick = () => {
+            const p = document.createElement('div');
+            p.className = 'cdk-overlay-pane';
+            const m = document.createElement('div');
+            m.setAttribute('role', 'menu');
+            p.append(m);
+            for (const label of ['delete移至回收站', 'share分享', 'favorite收藏']) {
+              const item = document.createElement('button');
+              item.setAttribute('role', 'menuitem');
+              item.textContent = label;
+              item.onclick = () => window.clicked.push(label);
+              m.append(item);
+            }
+            document.body.append(p);
+          };
+        </script>
+      `);
+      const res = await downloadBytes(page, page.locator('#more'), AbortSignal.timeout(5000), { kind: 'video', isActionMenu: true });
+      assert.equal(res, undefined);
+      assert.deepEqual(await page.evaluate('window.clicked'), []);
+    });
+
+    await t.test('narrow 9:16 video tile downloads via more_vert -> 下载 -> 720p 原始尺寸 even when img swaps on hover', async () => {
+      await page.goto('https://flow.google.com/project/grid');
+      await page.setContent(`
+        <style>
+          flow-grid-tile-container { display: inline-block; width: 177px; height: 315px; position: relative; }
+          flow-grid-tile-container button.download-button { display: none; }
+          .cdk-overlay-pane { position: fixed; top: 10px; left: 10px; background: #222; color: #fff; }
+        </style>
+        <main>
+          <button role="tab" aria-selected="true">Text to Video</button>
+          <button aria-label="Aspect ratio">9:16</button>
+          <flow-grid-tile-container aria-label="Old image">
+            <img src="https://flow.google.com/asb/thumb-image">
+            <button aria-label="下载" class="download-button" style="display:flex">download</button>
+            <button aria-label="生成动画">motion_blur生成动画</button>
+          </flow-grid-tile-container>
+          <flow-grid-tile-container aria-label="Old video">
+            <img src="https://flow.google.com/asb/thumb-old">
+            <button>play_circleOld video</button>
+          </flow-grid-tile-container>
+          <div id="grid"></div>
+          <textarea></textarea>
+          <button id="submit" type="submit">Generate</button>
+        </main>
+        <script>
+          window.picked = [];
+          for (const img of document.querySelectorAll('img')) {
+            Object.defineProperty(img, 'naturalWidth', { value: 288 });
+            Object.defineProperty(img, 'naturalHeight', { value: 512 });
+          }
+          function makePane(offset = 10) {
+            const p = document.createElement('div');
+            p.className = 'cdk-overlay-pane';
+            p.style.left = offset + 'px';
+            document.body.append(p);
+            return p;
+          }
+          document.onkeydown = e => {
+            if (e.key === 'Escape') {
+              const all = document.querySelectorAll('.cdk-overlay-pane');
+              all.item(all.length - 1)?.remove();
+            }
+          };
+          document.querySelector('#submit').onclick = () => {
+            const tile = document.createElement('flow-grid-tile-container');
+            tile.setAttribute('aria-label', 'New vertical video');
+            const img = document.createElement('img');
+            img.src = 'https://flow.google.com/asb/thumb-new';
+            Object.defineProperty(img, 'naturalWidth', { value: 288 });
+            Object.defineProperty(img, 'naturalHeight', { value: 512 });
+            const hiddenDl = document.createElement('button');
+            hiddenDl.className = 'download-button';
+            hiddenDl.setAttribute('aria-label', '下载');
+            hiddenDl.textContent = 'download';
+            const more = document.createElement('button');
+            more.setAttribute('aria-label', '更多选项');
+            more.setAttribute('aria-haspopup', 'menu');
+            more.textContent = 'more_vert';
+            const play = document.createElement('button');
+            play.textContent = 'play_circleNew vertical video';
+            tile.append(img, hiddenDl, more, play);
+            // Simulate Flow swapping <img> to <video> when the tile is hovered.
+            tile.addEventListener('mouseenter', () => {
+              if (tile.querySelector('img')) {
+                tile.querySelector('img').remove();
+                const vid = document.createElement('video');
+                vid.src = 'https://flow.google.com/asb/hover-clip';
+                tile.prepend(vid);
+              }
+            });
+            more.onclick = () => {
+              const p1 = makePane();
+              const menu = document.createElement('div');
+              menu.setAttribute('role', 'menu');
+              p1.append(menu);
+              const fav = document.createElement('button');
+              fav.setAttribute('role', 'menuitem');
+              fav.textContent = 'favorite收藏';
+              const dl = document.createElement('button');
+              dl.setAttribute('role', 'menuitem');
+              dl.setAttribute('aria-haspopup', 'menu');
+              dl.textContent = 'download下载';
+              dl.onmouseenter = () => {
+                const p2 = makePane(220);
+                const sub = document.createElement('div');
+                sub.setAttribute('role', 'menu');
+                p2.append(sub);
+                for (const [label, disabled] of [
+                  ['270p GIF 动画', false],
+                  ['720p 原始尺寸', false],
+                  ['1080p 已高清重塑', false],
+                  ['4K 已高清重塑', true],
+                ]) {
+                  const item = document.createElement('button');
+                  item.setAttribute('role', 'menuitem');
+                  item.textContent = label;
+                  if (disabled) item.setAttribute('aria-disabled', 'true');
+                  item.onclick = () => {
+                    window.picked.push(label);
+                    p2.remove(); p1.remove();
+                    fetch('https://flow-content.google/video/new-720p').then(r => r.blob());
+                  };
+                  sub.append(item);
+                }
+              };
+              menu.append(fav, dl);
+            };
+            document.querySelector('#grid').append(tile);
+          };
+        </script>
+      `);
+      const task = store.createTask({ ...input, options: { aspectRatio: '9:16', autoDownload: true } }).task;
+      const assets = await driver.executeTask(task, { signal: AbortSignal.timeout(15000), progress: () => {} });
+      assert.equal(assets.length, 1);
+      assert.equal(assets[0].mimeType, 'video/mp4');
+      assert.equal(assets[0].capturedVia, 'playwright_download');
+      assert.equal(assets[0].bytes, mp4Payload.length);
+      assert.deepEqual(await page.evaluate('window.picked'), ['720p 原始尺寸']);
+    });
+
+    await t.test('wide tile direct download-button quality menu triggers real browser download event', async () => {
+      await page.goto('https://flow.google.com/project/grid');
+      const b64 = mp4Payload.toString('base64');
+      await page.setContent(`
+        <main>
+          <button role="tab" aria-selected="true">Text to Video</button>
+          <div id="grid"></div>
+          <textarea></textarea>
+          <button id="submit" type="submit">Generate</button>
+        </main>
+        <script>
+          const b64 = '${b64}';
+          document.querySelector('#submit').onclick = () => {
+            const tile = document.createElement('flow-grid-tile-container');
+            const img = document.createElement('img');
+            img.src = 'https://flow.google.com/asb/thumb-wide';
+            Object.defineProperty(img, 'naturalWidth', { value: 512 });
+            Object.defineProperty(img, 'naturalHeight', { value: 288 });
+            const dl = document.createElement('button');
+            dl.className = 'download-button';
+            dl.setAttribute('aria-label', 'Download');
+            dl.textContent = 'download';
+            const play = document.createElement('button');
+            play.textContent = 'play_circleWide clip';
+            tile.append(img, dl, play);
+            dl.onclick = () => {
+              const p = document.createElement('div');
+              p.className = 'cdk-overlay-pane';
+              const menu = document.createElement('div');
+              menu.setAttribute('role', 'menu');
+              p.append(menu);
+              const gif = document.createElement('button');
+              gif.setAttribute('role', 'menuitem');
+              gif.textContent = '270p Animated GIF';
+              const orig = document.createElement('button');
+              orig.setAttribute('role', 'menuitem');
+              orig.textContent = '720p Original size';
+              orig.onclick = () => {
+                p.remove();
+                const bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+                const url = URL.createObjectURL(new Blob([bytes], { type: 'video/mp4' }));
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = 'wide.mp4';
+                a.click();
+              };
+              menu.append(gif, orig);
+              document.body.append(p);
+            };
+            document.querySelector('#grid').append(tile);
+          };
+        </script>
+      `);
+      const task = store.createTask({ ...input, options: { aspectRatio: '16:9', autoDownload: true } }).task;
+      const assets = await driver.executeTask(task, { signal: AbortSignal.timeout(15000), progress: () => {} });
+      assert.equal(assets.length, 1);
+      assert.equal(assets[0].capturedVia, 'playwright_download');
+      assert.equal(assets[0].bytes, mp4Payload.length);
+    });
+
+    await t.test('hover-mounted video fallback recovers MP4 when no download menu exists', async () => {
+      await page.goto('https://flow.google.com/project/grid');
+      await page.setContent(`
+        <main>
+          <button role="tab" aria-selected="true">Text to Video</button>
+          <button aria-label="Aspect ratio">9:16</button>
+          <div id="grid"></div>
+          <textarea></textarea>
+          <button id="submit" type="submit">Generate</button>
+        </main>
+        <script>
+          document.querySelector('#submit').onclick = () => {
+            const tile = document.createElement('flow-grid-tile-container');
+            tile.style.cssText = 'display:inline-block;width:180px;height:320px';
+            const img = document.createElement('img');
+            img.src = 'https://flow.google.com/asb/thumb-fallback';
+            Object.defineProperty(img, 'naturalWidth', { value: 288 });
+            Object.defineProperty(img, 'naturalHeight', { value: 512 });
+            const play = document.createElement('button');
+            play.textContent = 'play_circleFallback clip';
+            tile.append(img, play);
+            tile.addEventListener('mouseenter', () => {
+              if (!tile.querySelector('video')) {
+                const vid = document.createElement('video');
+                vid.src = 'https://flow.google.com/asb/hover-clip';
+                tile.append(vid);
+              }
+            });
+            document.querySelector('#grid').append(tile);
+          };
+        </script>
+      `);
+      const task = store.createTask({ ...input, options: { aspectRatio: '9:16', autoDownload: true } }).task;
+      const assets = await driver.executeTask(task, { signal: AbortSignal.timeout(15000), progress: () => {} });
+      assert.equal(assets.length, 1);
+      assert.equal(assets[0].capturedVia, 'cdp_body');
+      assert.equal(assets[0].bytes, mp4Payload.length);
+    });
   } finally {
     await context.close();
     store.close();

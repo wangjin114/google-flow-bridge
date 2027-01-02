@@ -16,6 +16,7 @@ export function query(params: Record<string, unknown>) {
 }
 export const profilePath = (id = 'default') => '/profiles/' + encodeURIComponent(id);
 export const taskPath = (id: string) => '/tasks/' + encodeURIComponent(id);
+export const assetPath = (id: string) => '/assets/' + encodeURIComponent(id);
 
 export class DaemonClient {
   readonly baseUrl: string;
@@ -64,6 +65,9 @@ export class DaemonClient {
     }
     if (process.env.FLOW_WEB_DIST_DIR) {
       childEnv.FLOW_WEB_DIST_DIR = this.config.webDistDir;
+    }
+    if (process.env.FLOW_LOGO_ENGINE_DIR) {
+      childEnv.FLOW_LOGO_ENGINE_DIR = this.config.logoEngineDir;
     }
     const child = spawn(process.execPath, [daemonPath], {
       detached: true, stdio: 'ignore', windowsHide: true,

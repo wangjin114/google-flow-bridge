@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AspectRatio,
   BrowserBrand,
+  DaemonSettingsResponse,
   FlowModel,
   MediaAsset,
   ProfileRecord,
@@ -21,6 +22,7 @@ import { StudioTab, type ComposerSeed } from './components/StudioTab.tsx';
 type ActiveView = 'studio' | 'library' | 'inspector' | 'connect';
 
 interface FrameRef {
+  assetId?: string;
   filePath: string;
   fileName: string;
   previewUrl: string;
@@ -62,6 +64,7 @@ export default function App() {
   const [activeProfileId, setActiveProfileId] = useState('default');
   const [tasks, setTasks] = useState<TaskRecord[]>([]);
   const [assets, setAssets] = useState<MediaAsset[]>([]);
+  const [daemonSettings, setDaemonSettings] = useState<DaemonSettingsResponse | null>(null);
   const [tasksLimit, setTasksLimit] = useState(TASKS_PAGE_SIZE);
   const [assetsLimit, setAssetsLimit] = useState(ASSETS_PAGE_SIZE);
   const [hasMoreTasks, setHasMoreTasks] = useState(false);
@@ -133,16 +136,18 @@ export default function App() {
       const nextAssetsLimit = overrides?.assetsLimit ?? assetsLimit;
 
       try {
-        const [profilesRes, tasksRes, assetsRes] = await Promise.all([
+        const [profilesRes, tasksRes, assetsRes, settingsRes] = await Promise.all([
           api.listProfiles(),
           api.listTasks({ limit: nextTasksLimit }),
           api.listAssets({ limit: nextAssetsLimit }),
+          api.getSettings().catch(() => null),
         ]);
         setAuthRequiredError(false);
         setBannerError(null);
         setProfiles(profilesRes.profiles);
         setTasks(tasksRes.tasks);
         setAssets(assetsRes.assets);
+        if (settingsRes) setDaemonSettings(settingsRes);
         setHasMoreTasks(tasksRes.tasks.length >= nextTasksLimit);
         setHasMoreAssets(assetsRes.assets.length >= nextAssetsLimit);
         if (profilesRes.profiles.length > 0 && !profilesRes.profiles.some((p) => p.id === activeProfileId)) {
@@ -158,6 +163,35 @@ export default function App() {
       }
     },
     [api, activeProfileId, tasksLimit, assetsLimit]
+  );
+
+  const applyAssetUpdate = useCallback(
+    (updated: MediaAsset) => {
+      const nextPreviewUrl = api.withTokenQuery(updated.fileUrl, updated.sha256.slice(0, 8));
+      const syncRef = (ref: FrameRef | null): FrameRef | null =>
+        ref && (ref.assetId === updated.id || ref.filePath === updated.originalFilePath)
+          ? { ...ref, assetId: updated.id, filePath: updated.filePath, fileName: updated.fileName, previewUrl: nextPreviewUrl }
+          : ref;
+      setStartFrame((prev) => syncRef(prev));
+      setEndFrame((prev) => syncRef(prev));
+      setIngredients((prev) => prev.map((item) => syncRef(item) ?? item));
+      setAssets((prev) =>
+        prev.some((a) => a.id === updated.id) ? prev.map((a) => (a.id === updated.id ? updated : a)) : [updated, ...prev]
+      );
+      setTasks((prev) =>
+        prev.map((t) =>
+          t.id === updated.taskId || t.assets.some((a) => a.id === updated.id)
+            ? {
+                ...t,
+                assets: t.assets.some((a) => a.id === updated.id)
+                  ? t.assets.map((a) => (a.id === updated.id ? updated : a))
+                  : t.assets,
+              }
+            : t
+        )
+      );
+    },
+    [api]
   );
 
   useEffect(() => {
@@ -228,10 +262,27 @@ export default function App() {
           return;
         }
       }
+      if (ev.type === 'asset.updated') {
+        const updated = ev.data.asset as MediaAsset | undefined;
+        if (updated?.id) {
+          applyAssetUpdate(updated);
+          return;
+        }
+      }
+      if (ev.type === 'settings.updated') {
+        const nextSettings = ev.data as unknown as DaemonSettingsResponse | undefined;
+        if (nextSettings?.settings && nextSettings?.capabilities) {
+          setDaemonSettings(nextSettings);
+          return;
+        }
+      }
       if (ev.type === 'asset.deleted') {
         const deletedAssetId = ev.data.assetId as string | undefined;
         if (deletedAssetId) {
           setAssets((prev) => prev.filter((a) => a.id !== deletedAssetId));
+          setStartFrame((prev) => (prev?.assetId === deletedAssetId ? null : prev));
+          setEndFrame((prev) => (prev?.assetId === deletedAssetId ? null : prev));
+          setIngredients((prev) => prev.filter((item) => item.assetId !== deletedAssetId));
           setTasks((prev) =>
             prev.map((t) =>
               t.assets.some((a) => a.id === deletedAssetId)
@@ -252,7 +303,7 @@ export default function App() {
         assetRefreshTimer.current = null;
       }
     };
-  }, [api, token, authRequiredError, refreshAll, refreshAssets]);
+  }, [api, token, authRequiredError, refreshAll, refreshAssets, applyAssetUpdate]);
 
   useEffect(() => {
     if (!desktop) return;
@@ -306,9 +357,10 @@ export default function App() {
 
   function handleUseAsStartFrame(asset: MediaAsset) {
     setStartFrame({
+      assetId: asset.id,
       filePath: asset.filePath,
       fileName: asset.fileName,
-      previewUrl: api.withTokenQuery(asset.fileUrl),
+      previewUrl: api.withTokenQuery(asset.fileUrl, asset.sha256.slice(0, 8)),
     });
     setWorkflow('frames_to_video');
     setActiveView('studio');
@@ -319,9 +371,10 @@ export default function App() {
       [
         ...prev,
         {
+          assetId: asset.id,
           filePath: asset.filePath,
           fileName: asset.fileName,
-          previewUrl: api.withTokenQuery(asset.fileUrl),
+          previewUrl: api.withTokenQuery(asset.fileUrl, asset.sha256.slice(0, 8)),
         },
       ].slice(0, 4)
     );
@@ -691,6 +744,8 @@ export default function App() {
                 onUseAsStartFrame={handleUseAsStartFrame}
                 onAddAsIngredient={handleAddAsIngredient}
                 composerSeed={composerSeed}
+                logoRemovalAvailable={Boolean(daemonSettings?.capabilities.logoRemovalAvailable)}
+                onAssetUpdated={applyAssetUpdate}
               />
             )}
             {activeView === 'library' && (
@@ -701,6 +756,7 @@ export default function App() {
                   assets={assets}
                   hasMoreAssets={hasMoreAssets}
                   onLoadMoreAssets={() => void handleLoadMoreAssets()}
+                  onAssetUpdated={applyAssetUpdate}
                   onAssetDeleted={(assetId) => {
                     setAssets((prev) => prev.filter((a) => a.id !== assetId));
                     setTasks((prev) =>
@@ -714,6 +770,7 @@ export default function App() {
                   onUseAsStartFrame={handleUseAsStartFrame}
                   onAddAsIngredient={handleAddAsIngredient}
                   onReusePrompt={handleReusePrompt}
+                  logoRemovalAvailable={Boolean(daemonSettings?.capabilities.logoRemovalAvailable)}
                 />
               </div>
             )}
@@ -724,7 +781,12 @@ export default function App() {
             )}
             {activeView === 'connect' && (
               <div className="page-container">
-                <ConnectTab api={api} lang={lang} />
+                <ConnectTab
+                  api={api}
+                  lang={lang}
+                  daemonSettings={daemonSettings}
+                  onSettingsChange={setDaemonSettings}
+                />
               </div>
             )}
           </>

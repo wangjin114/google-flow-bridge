@@ -146,8 +146,30 @@ export const TaskOptionsSchema = z.object({
   outputCount: z.number().int().min(1).max(4).optional().default(1),
   timeoutSec: z.number().int().min(30).max(1800).optional().default(420),
   autoDownload: z.boolean().optional().default(true),
+  removeLogo: z.boolean().optional(),
 });
 export type TaskOptions = z.infer<typeof TaskOptionsSchema>;
+
+export const LogoStateSchema = z.enum(['pending', 'removed', 'none', 'failed']);
+export type LogoState = z.infer<typeof LogoStateSchema>;
+
+export const DaemonSettingsSchema = z.object({
+  removeLogo: z.boolean().default(true),
+});
+export type DaemonSettings = z.infer<typeof DaemonSettingsSchema>;
+
+export const UpdateDaemonSettingsInputSchema = z.object({
+  removeLogo: z.boolean().optional(),
+});
+export type UpdateDaemonSettingsInput = z.infer<typeof UpdateDaemonSettingsInputSchema>;
+
+export const DaemonSettingsResponseSchema = z.object({
+  settings: DaemonSettingsSchema,
+  capabilities: z.object({
+    logoRemovalAvailable: z.boolean(),
+  }),
+});
+export type DaemonSettingsResponse = z.infer<typeof DaemonSettingsResponseSchema>;
 
 export const CreateTaskInputSchema = z.object({
   profileId: z.string().min(1).max(64).optional().default('default'),
@@ -181,6 +203,14 @@ export const MediaAssetSchema = z.object({
   capturedVia: z.enum(['network_url', 'playwright_download', 'cdp_body']),
   prompt: z.string().optional(),
   workflow: WorkflowTypeSchema.optional(),
+  logoState: LogoStateSchema.optional(),
+  logoNote: z.string().optional(),
+  logoAttempts: z.number().int().nonnegative().optional(),
+  originalFileName: z.string().min(1).optional(),
+  originalFilePath: z.string().min(1).optional(),
+  originalFileUrl: z.string().min(1).optional(),
+  originalBytes: z.number().int().nonnegative().optional(),
+  originalSha256: z.string().min(1).optional(),
   createdAt: z.string(),
 });
 export type MediaAsset = z.infer<typeof MediaAssetSchema>;
@@ -332,6 +362,7 @@ export const HealthResponseSchema = z.object({
   authRequired: z.boolean(),
   defaultProfileId: z.string(),
   activeTasks: z.number().int().nonnegative(),
+  logoRemovalAvailable: z.boolean().optional(),
   profilesSummary: z.array(
     z.object({
       id: z.string(),
@@ -356,7 +387,9 @@ export const SseEventTypeSchema = z.enum([
   'task.failed',
   'task.canceled',
   'task.deleted',
+  'asset.updated',
   'asset.deleted',
+  'settings.updated',
   'selector.degraded',
   'extension.heartbeat',
 ]);

@@ -19,6 +19,7 @@ Use this skill when the user wants to invoke Google Flow directly for video or i
    - `create_image`: prompt plus optional `aspectRatio` and `outputCount`.
 5. Poll or wait via `flow_get_task`. When `status` is `needs_user_action`, inform the user and wait until they finish the browser prompt, then call `flow_control_task` with `action: "resume"`.
 6. When `status` is `succeeded`, return the verified local file paths from `assets` and report any metadata from the asset sidecar.
+7. Optional local visible Gemini logo removal runs automatically when enabled (or can be triggered/reverted on demand with `flow_remove_logo`), always preserving the original file on disk.
 
 ## Selector Recovery
 

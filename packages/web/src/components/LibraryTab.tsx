@@ -6,10 +6,13 @@ import {
   Copy,
   CopyPlus,
   Download,
+  Eye,
   Film,
   FolderOpen,
   ImagePlus,
   Maximize2,
+  RotateCcw,
+  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
@@ -23,10 +26,12 @@ interface LibraryTabProps {
   assets: MediaAsset[];
   hasMoreAssets: boolean;
   onLoadMoreAssets: () => void;
+  onAssetUpdated: (asset: MediaAsset) => void;
   onAssetDeleted: (assetId: string) => void;
   onUseAsStartFrame: (asset: MediaAsset) => void;
   onAddAsIngredient: (asset: MediaAsset) => void;
   onReusePrompt: (seed: { prompt: string; workflow?: WorkflowType }) => void;
+  logoRemovalAvailable: boolean;
 }
 
 type AssetFilter = 'all' | 'video' | 'image';
@@ -42,10 +47,12 @@ export function LibraryTab({
   assets,
   hasMoreAssets,
   onLoadMoreAssets,
+  onAssetUpdated,
   onAssetDeleted,
   onUseAsStartFrame,
   onAddAsIngredient,
   onReusePrompt,
+  logoRemovalAvailable,
 }: LibraryTabProps) {
   const [filter, setFilter] = useState<AssetFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -53,6 +60,8 @@ export function LibraryTab({
   const [searching, setSearching] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [logoBusyId, setLogoBusyId] = useState<string | null>(null);
+  const [lightboxShowOriginal, setLightboxShowOriginal] = useState(false);
   const [lightboxAssetId, setLightboxAssetId] = useState<string | null>(null);
   const [feedbackError, setFeedbackError] = useState<string | null>(null);
   const desktop = getDesktopBridge();
@@ -100,6 +109,10 @@ export function LibraryTab({
   const lightboxAsset = lightboxIndex >= 0 ? visible[lightboxIndex] : null;
 
   useEffect(() => {
+    setLightboxShowOriginal(false);
+  }, [lightboxAssetId]);
+
+  useEffect(() => {
     if (!lightboxAsset) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -118,6 +131,48 @@ export function LibraryTab({
     await navigator.clipboard.writeText(asset.filePath);
     setCopiedId(asset.id);
     setTimeout(() => setCopiedId((prev) => (prev === asset.id ? null : prev)), 1800);
+  }
+
+  function applyLocalUpdate(updated: MediaAsset) {
+    onAssetUpdated(updated);
+    if (searchResults !== null) {
+      setSearchResults((prev) => (prev ? prev.map((item) => (item.id === updated.id ? updated : item)) : null));
+    }
+  }
+
+  async function handleRemoveLogo(asset: MediaAsset) {
+    setLogoBusyId(asset.id);
+    setFeedbackError(null);
+    try {
+      const res = await api.removeAssetLogo(asset.id);
+      applyLocalUpdate(res.asset);
+    } catch (err) {
+      setFeedbackError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLogoBusyId(null);
+    }
+  }
+
+  async function handleRestoreOriginal(asset: MediaAsset) {
+    setLogoBusyId(asset.id);
+    setFeedbackError(null);
+    try {
+      const res = await api.restoreAssetOriginal(asset.id);
+      setLightboxShowOriginal(false);
+      applyLocalUpdate(res.asset);
+    } catch (err) {
+      setFeedbackError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLogoBusyId(null);
+    }
+  }
+
+  function logoLabel(asset: MediaAsset): string | null {
+    if (asset.logoState === 'pending') return tr(lang, 'logoPending');
+    if (asset.logoState === 'removed') return tr(lang, 'logoRemoved');
+    if (asset.logoState === 'none') return tr(lang, 'logoNone');
+    if (asset.logoState === 'failed') return tr(lang, 'logoFailed');
+    return null;
   }
 
   async function handleDelete(asset: MediaAsset) {
@@ -220,8 +275,9 @@ export function LibraryTab({
         <>
           <div className="library-grid">
             {visible.map((asset) => {
-              const mediaUrl = api.withTokenQuery(asset.fileUrl);
+              const mediaUrl = api.withTokenQuery(asset.fileUrl, asset.sha256.slice(0, 8));
               const heading = asset.prompt || asset.fileName;
+              const logoBadge = logoLabel(asset);
               return (
                 <article key={asset.id} className="asset-tile">
                   <div
@@ -237,9 +293,9 @@ export function LibraryTab({
                     }}
                   >
                     {asset.kind === 'video' ? (
-                      <video muted playsInline preload="metadata" src={mediaUrl} />
+                      <video key={asset.sha256} muted playsInline preload="metadata" src={mediaUrl} />
                     ) : (
-                      <img src={mediaUrl} alt={heading} loading="lazy" />
+                      <img key={asset.sha256} src={mediaUrl} alt={heading} loading="lazy" />
                     )}
                   </div>
                   <div className="asset-body">
@@ -250,6 +306,7 @@ export function LibraryTab({
                       <p className="meta-text">
                         {asset.workflow ? `${asset.workflow.replace(/_/g, ' ')} · ` : ''}
                         {asset.kind} · {formatBytes(asset.bytes)}
+                        {logoBadge ? ` · ${logoBadge}` : ''}
                       </p>
                     </div>
                     <div className="asset-footer">
@@ -340,21 +397,19 @@ export function LibraryTab({
         >
           <div className="lightbox-card">
             <div className="lightbox-media">
-              {lightboxAsset.kind === 'video' ? (
-                <video
-                  key={lightboxAsset.id}
-                  controls
-                  autoPlay
-                  playsInline
-                  src={api.withTokenQuery(lightboxAsset.fileUrl)}
-                />
-              ) : (
-                <img
-                  key={lightboxAsset.id}
-                  src={api.withTokenQuery(lightboxAsset.fileUrl)}
-                  alt={lightboxAsset.prompt || lightboxAsset.fileName}
-                />
-              )}
+              {(() => {
+                const useOrig = lightboxShowOriginal && Boolean(lightboxAsset.originalFileUrl);
+                const src = api.withTokenQuery(
+                  useOrig ? lightboxAsset.originalFileUrl! : lightboxAsset.fileUrl,
+                  useOrig ? lightboxAsset.originalSha256?.slice(0, 8) : lightboxAsset.sha256.slice(0, 8)
+                );
+                const key = `${lightboxAsset.id}-${useOrig ? 'orig' : lightboxAsset.sha256.slice(0, 8)}`;
+                return lightboxAsset.kind === 'video' ? (
+                  <video key={key} controls autoPlay playsInline src={src} />
+                ) : (
+                  <img key={key} src={src} alt={lightboxAsset.prompt || lightboxAsset.fileName} />
+                );
+              })()}
             </div>
 
             <aside className="lightbox-sidebar">
@@ -406,7 +461,18 @@ export function LibraryTab({
                   <p className="meta-text">
                     {lightboxAsset.workflow ? `${lightboxAsset.workflow.replace(/_/g, ' ')} · ` : ''}
                     {lightboxAsset.kind} · {formatBytes(lightboxAsset.bytes)} · {lightboxAsset.capturedVia}
+                    {logoLabel(lightboxAsset) ? ` · ${logoLabel(lightboxAsset)}` : ''}
                   </p>
+                  {lightboxAsset.logoNote && (
+                    <p className="meta-text" style={{ color: lightboxAsset.logoState === 'failed' ? 'var(--warn)' : 'var(--muted)', marginTop: 6 }}>
+                      {lightboxAsset.logoNote}
+                    </p>
+                  )}
+                  {lightboxAsset.originalFilePath && (
+                    <p className="meta-text" style={{ color: 'var(--ok)', marginTop: 4 }}>
+                      {tr(lang, 'originalPreservedHint')}
+                    </p>
+                  )}
                 </div>
 
                 <div className="field" style={{ gap: 4 }}>
@@ -433,12 +499,46 @@ export function LibraryTab({
                 )}
                 <a
                   className="btn btn-sm"
-                  href={api.withTokenQuery(lightboxAsset.fileUrl)}
+                  href={api.withTokenQuery(lightboxAsset.fileUrl, lightboxAsset.sha256.slice(0, 8))}
                   download={lightboxAsset.fileName}
                 >
                   <Download size={14} />
                   {tr(lang, 'download')}
                 </a>
+                {lightboxAsset.logoState !== 'removed' &&
+                  lightboxAsset.logoState !== 'pending' &&
+                  logoRemovalAvailable && (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={logoBusyId === lightboxAsset.id}
+                      onClick={() => void handleRemoveLogo(lightboxAsset)}
+                    >
+                      <Sparkles size={14} />
+                      {tr(lang, 'removeLogoBtn')}
+                    </button>
+                  )}
+                {lightboxAsset.logoState === 'removed' && lightboxAsset.originalFileUrl && (
+                  <>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => setLightboxShowOriginal((v) => !v)}
+                    >
+                      <Eye size={14} />
+                      {lightboxShowOriginal ? tr(lang, 'viewCleanedBtn') : tr(lang, 'viewOriginalBtn')}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={logoBusyId === lightboxAsset.id}
+                      onClick={() => void handleRestoreOriginal(lightboxAsset)}
+                    >
+                      <RotateCcw size={14} />
+                      {tr(lang, 'restoreOriginalBtn')}
+                    </button>
+                  </>
+                )}
                 <button type="button" className="btn btn-sm" onClick={() => void copyPath(lightboxAsset)}>
                   <Copy size={14} />
                   {copiedId === lightboxAsset.id ? tr(lang, 'copiedPath') : tr(lang, 'copyPath')}

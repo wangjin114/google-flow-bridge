@@ -2,10 +2,13 @@ import { EventEmitter } from 'node:events';
 import { mkdir, realpath, rm } from 'node:fs/promises';
 import path from 'node:path';
 import {
-  CreateTaskInputSchema, type ProfileRecord, type SseEvent, type SseEventType, type TaskRecord,
+  CreateTaskInputSchema, type DaemonSettingsResponse, type ProfileRecord, type SseEvent, type SseEventType,
+  type TaskRecord,
 } from '@flow-studio/protocol';
 import { flowUrl, InputError } from './config.js';
 import { DriverError, PauseRequired, type FlowDriver } from './flow-driver.js';
+import { LogoCleaner } from './logo-cleaner.js';
+import type { LogoEngine } from './logo-engine.js';
 import { atomicWrite } from './media-capture.js';
 import type { Store } from './store.js';
 
@@ -25,13 +28,56 @@ export class EventBus {
 
 export class TaskManager {
   readonly bus: EventBus;
+  readonly logoCleaner: LogoCleaner;
   private readonly locks = new Map<string, Promise<void>>();
   private readonly active = new Map<string, AbortController>();
   private stopping = false;
 
-  constructor(readonly store: Store, readonly driver: FlowDriver) {
+  constructor(readonly store: Store, readonly driver: FlowDriver, logoEngine: LogoEngine | null = null) {
     this.bus = new EventBus(store);
+    this.logoCleaner = new LogoCleaner({
+      store,
+      engine: logoEngine,
+      onAssetUpdated: (asset) => {
+        this.bus.publish('asset.updated', { assetId: asset.id, taskId: asset.taskId, asset });
+      },
+      log: (level, msg, meta) => {
+        const suffix = meta ? ' ' + JSON.stringify(meta) : '';
+        if (level === 'error') console.error('[logo-cleaner] ' + msg + suffix);
+        else if (level === 'warn') console.warn('[logo-cleaner] ' + msg + suffix);
+        else console.log('[logo-cleaner] ' + msg + suffix);
+      },
+    });
+    this.logoCleaner.resumePending();
     for (const profile of store.listProfiles()) this.schedule(profile.id);
+  }
+
+  getSettings(): DaemonSettingsResponse {
+    return {
+      settings: this.store.settings(),
+      capabilities: { logoRemovalAvailable: this.logoCleaner.available },
+    };
+  }
+
+  updateSettings(value: unknown): DaemonSettingsResponse {
+    if (this.stopping) throw new InputError('Daemon is stopping', 503);
+    const settings = this.store.saveSettings(value);
+    const payload: DaemonSettingsResponse = {
+      settings,
+      capabilities: { logoRemovalAvailable: this.logoCleaner.available },
+    };
+    this.bus.publish('settings.updated', payload);
+    return payload;
+  }
+
+  removeAssetLogo(assetId: string) {
+    if (this.stopping) throw new InputError('Daemon is stopping', 503);
+    return this.logoCleaner.enqueue(assetId, { enabled: true, force: true });
+  }
+
+  restoreAssetOriginal(assetId: string) {
+    if (this.stopping) throw new InputError('Daemon is stopping', 503);
+    return this.logoCleaner.restoreOriginal(assetId);
   }
 
   enqueueTask(value: unknown, key?: string) {
@@ -102,7 +148,13 @@ export class TaskManager {
     await rm(targetReal, { recursive, force: true }).catch(() => {});
   }
   async deleteTask(id: string) {
+    const task = this.store.task(id);
+    if (['queued', 'running', 'downloading', 'needs_user_action'].includes(task.status))
+      throw new InputError('Cancel the active task before deleting it', 409);
+    const assetIds = task.assets.map((asset) => asset.id);
+    // Delete DB records first so no concurrent remove-logo/restore call can re-enqueue across the cancel await.
     const deleted = this.store.deleteTask(id);
+    await Promise.all(assetIds.map((assetId) => this.logoCleaner.cancelAsset(assetId)));
     if (/^[\w-]+$/.test(deleted.id)) {
       await this.safeRemoveInside(this.store.config.outputsDir, path.join(this.store.config.outputsDir, deleted.id), true);
     }
@@ -110,8 +162,13 @@ export class TaskManager {
     return { ok: true, id: deleted.id };
   }
   async deleteAsset(id: string) {
+    // Delete DB row before awaiting cancellation so concurrent requests cannot re-enqueue or mutate the asset.
     const deleted = this.store.deleteAsset(id);
+    await this.logoCleaner.cancelAsset(id);
     await this.safeRemoveInside(this.store.config.outputsDir, deleted.filePath);
+    if (deleted.originalFilePath) {
+      await this.safeRemoveInside(this.store.config.outputsDir, deleted.originalFilePath);
+    }
     await this.safeRemoveInside(this.store.config.outputsDir, deleted.metadataPath);
     this.bus.publish('asset.deleted', { assetId: deleted.id, taskId: deleted.taskId });
     return { ok: true, id: deleted.id };
@@ -169,6 +226,16 @@ export class TaskManager {
       });
       signal.throwIfAborted();
       this.update(id, { status: 'succeeded', assets }, 'Generation complete', 'task.completed');
+      const shouldRemoveLogo = task.options.removeLogo ?? this.store.settings().removeLogo;
+      if (shouldRemoveLogo && this.logoCleaner.available) {
+        for (const asset of assets) {
+          try {
+            this.logoCleaner.enqueue(asset.id, { enabled: true });
+          } catch {
+            // Non-fatal: keep the completed original asset intact.
+          }
+        }
+      }
     } catch (error) {
       if (this.store.task(id).status === 'canceled') return;
       if (error instanceof PauseRequired && !signal.aborted) {
@@ -207,6 +274,7 @@ export class TaskManager {
     this.stopping = true;
     for (const controller of this.active.values()) controller.abort();
     await Promise.allSettled(this.locks.values());
+    await this.logoCleaner.shutdown();
     await this.driver.shutdown?.();
   }
 }

@@ -2,6 +2,18 @@
 
 All notable changes to Google Flow Bridge and Flow Studio are documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- **Local visible Gemini logo removal**: Ported gflow4ai's optional visible logo removal workflow using SHA-256-pinned `@pilio/gemini-watermark-remover@1.0.48` (MIT) inside a network-less headless Edge/Chrome sandbox (`PlaywrightLogoEngine`) with pure Node MP4 duration and PNG/JPEG/WebP dimension probing, immutable cleaned sibling files, and guaranteed original preservation.
+- **Settings & asset post-processing endpoints, MCP, CLI & UI**: Added `GET/PUT /api/v1/settings`, `POST /api/v1/assets/:id/remove-logo`, `POST /api/v1/assets/:id/restore-original`, `GET /api/v1/assets/:id/original`, `asset.updated` / `settings.updated` SSE events, 10th MCP tool `flow_remove_logo`, CLI `remove-logo` / `restore-original` / `settings` commands, Web Studio settings toggle, per-task override, and original comparison/restore controls.
+- **Desktop packaging & notices**: Staged verified `logo-engine` assets into `packages/desktop/stage/logo-engine`, bundled via `electron-builder.yml`, wired `FLOW_LOGO_ENGINE_DIR` through desktop supervisor and Windows `.cmd` shims, and added `NOTICE.md`.
+
+### Fixed
+
+- **2026 Flow grid video downloads**: Improved tile deduplication, `more_vert` quality submenu handling, safe redirect capture, hover-mounted video recovery, and Windows `atomicWrite` retry resilience.
+
 ## [0.2.0] - 2026-12-31
 
 ### Added

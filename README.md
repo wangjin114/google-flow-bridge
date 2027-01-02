@@ -11,8 +11,8 @@ Call [Google Flow](https://flow.google.com/) directly from a standalone Windows 
 ## What Is Included
 
 - **Desktop App (`packages/desktop`)**: Standalone Windows software (`Flow Studio.exe`) built on Electron 45 with dark native window, system tray status & quick controls, Windows desktop notifications, Launch at Login option, GitHub Release update checker, built-in daemon log viewer, Reveal in Explorer, and attach-first local service supervision.
-- **Local Daemon (`packages/backend`)**: Single-owner HTTP + SSE service on `127.0.0.1:9345` powered by Node.js 24 built-in `node:sqlite`, isolated Edge/Chrome CDP management (default port `9344`), 3-tier media downloader with SHA-256 & magic-byte checks, multi-profile management, and live selector overrides.
-- **MCP Server (`packages/backend/dist/mcp.js`)**: Stdio MCP server exposing 9 tools (`flow_status`, `flow_launch`, `flow_create_task`, `flow_get_task`, `flow_list_tasks`, `flow_control_task`, `flow_list_assets`, `flow_inspect_dom`, `flow_patch_selectors`). Auto-starts the local daemon on demand.
+- **Local Daemon (`packages/backend`)**: Single-owner HTTP + SSE service on `127.0.0.1:9345` powered by Node.js 24 built-in `node:sqlite`, isolated Edge/Chrome CDP management (default port `9344`), 3-tier media downloader with SHA-256 & magic-byte checks, optional local visible Gemini logo removal (always keeping the original file), multi-profile management, and live selector overrides.
+- **MCP Server (`packages/backend/dist/mcp.js`)**: Stdio MCP server exposing 10 tools (`flow_status`, `flow_launch`, `flow_create_task`, `flow_get_task`, `flow_list_tasks`, `flow_control_task`, `flow_list_assets`, `flow_remove_logo`, `flow_inspect_dom`, `flow_patch_selectors`). Auto-starts the local daemon on demand.
 - **CLI (`packages/backend/dist/cli.js`)**: Direct terminal commands for launching Flow, generating videos/images, resuming paused jobs, and inspecting selectors.
 - **Web Studio (`packages/web`)**: Dark cinema control deck served at `http://127.0.0.1:9345` with incremental SSE updates, multi-output switcher, workflow-filtered image/video models, prompt reuse & task retry, searchable local asset library, multi-account profile manager, DOM inspector with JSON import/export, and one-click MCP setup snippets.
 - **Chrome / Edge Companion Extension (`packages/extension`)**: Unpacked MV3 popup and side panel with `flow.google.com` support, model selection, and active project URL sync.
@@ -71,6 +71,8 @@ Installed Windows desktop builds also bundle `resources/bin/gflow.cmd` and `reso
 ## Safety & Compliance
 
 This bridge never steals cookies from other browser profiles and never attempts to bypass login, 2FA, CAPTCHA, or anti-bot verification. Whenever Google Flow asks for sign-in or human verification, the active task pauses cleanly in `needs_user_action` with a diagnostic screenshot until you complete the prompt directly in the visible browser window and click **Resume**.
+
+Optional local logo removal uses the MIT-licensed `@pilio/gemini-watermark-remover` engine in a network-less headless sandbox. It removes only the visible Gemini logo, always preserves the untouched original file on disk, and leaves Google's invisible AI markers intact. You remain responsible for how you label and use generated media.
 
 ## 中文说明
 

@@ -95,6 +95,9 @@ function mcpConfig(config: Config): McpConfigResponse {
   if (process.env.FLOW_WEB_DIST_DIR) {
     env.FLOW_WEB_DIST_DIR = config.webDistDir;
   }
+  if (process.env.FLOW_LOGO_ENGINE_DIR) {
+    env.FLOW_LOGO_ENGINE_DIR = config.logoEngineDir;
+  }
   const command = process.execPath;
   const entry = { command, args: [mcpEntryPath], env };
   const codexToml = ['[mcp_servers.google_flow]', 'command = ' + JSON.stringify(command),
@@ -175,7 +178,7 @@ export function createApp(manager: TaskManager, token: string, onStop?: () => vo
     const queryTokenAllowed = c.req.method === 'GET' && (
       c.req.path === '/api/v1/events' ||
       c.req.path === '/api/v1/diagnostics/screenshot' ||
-      /^\/api\/v1\/(?:assets|uploads)\/[^/]+\/file$/.test(c.req.path)
+      /^\/api\/v1\/(?:assets\/[^/]+\/(?:file|original)|uploads\/[^/]+\/file)$/.test(c.req.path)
     );
     const bearer = /^Bearer (.+)$/i.exec(c.req.header('Authorization') ?? '')?.[1];
     if (!(c.req.method === 'GET' && c.req.path === '/api/v1/health') &&
@@ -191,9 +194,12 @@ export function createApp(manager: TaskManager, token: string, onStop?: () => vo
   api.get('/health', c => c.json({
     ok: true, version, uptimeSec: process.uptime(), port: config.port, dataDir: config.dataDir, authRequired: true,
     defaultProfileId: 'default', activeTasks: store.activeCount(),
+    logoRemovalAvailable: manager.logoCleaner.available,
     profilesSummary: store.listProfiles().map(({ id, label, state, running, loggedIn, cdpPort }) =>
       ({ id, label, state, running, loggedIn, cdpPort })),
   } satisfies HealthResponse));
+  api.get('/settings', c => c.json(manager.getSettings()));
+  api.put('/settings', async c => c.json(manager.updateSettings(await c.req.json())));
   if (onStop) api.post('/daemon/stop', c => {
     setTimeout(onStop, 50);
     return c.json({ ok: true });
@@ -255,9 +261,19 @@ export function createApp(manager: TaskManager, token: string, onStop?: () => vo
   }) }));
   api.get('/assets/:id', c => c.json({ asset: store.asset(c.req.param('id')) }));
   api.delete('/assets/:id', async c => c.json(await manager.deleteAsset(c.req.param('id'))));
+  api.post('/assets/:id/remove-logo', c => {
+    const result = manager.removeAssetLogo(c.req.param('id'));
+    return c.json(result, result.queued ? 202 : 200);
+  });
+  api.post('/assets/:id/restore-original', async c => c.json({ asset: await manager.restoreAssetOriginal(c.req.param('id')) }));
   api.get('/assets/:id/file', c => {
     const asset = store.asset(c.req.param('id'));
     return streamFile(c, config.outputsDir, asset.filePath, asset.mimeType);
+  });
+  api.get('/assets/:id/original', c => {
+    const asset = store.asset(c.req.param('id'));
+    if (!asset.originalFilePath) throw new InputError('No preserved original file for this asset', 404);
+    return streamFile(c, config.outputsDir, asset.originalFilePath, asset.mimeType);
   });
   api.get('/assets/:id/meta', async c => {
     const file = await localFile(config.outputsDir, store.asset(c.req.param('id')).metadataPath);

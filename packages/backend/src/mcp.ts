@@ -1,13 +1,15 @@
 #!/usr/bin/env node
 import { realpathSync } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 import {
   BrowserBrandSchema, CreateTaskInputSchema, PatchSelectorsInputSchema, TaskStatusSchema,
+  type MediaAsset,
 } from '@flow-studio/protocol';
-import { DaemonClient, profilePath, query, taskPath } from './client.js';
+import { assetPath, DaemonClient, profilePath, query, taskPath } from './client.js';
 import { version } from './config.js';
 
 export async function startMcp(client = new DaemonClient()) {
@@ -48,6 +50,29 @@ export async function startMcp(client = new DaemonClient()) {
   server.registerTool('flow_list_assets', {
     description: 'List saved generated media.', inputSchema: { limit, taskId: taskId.optional(), kind: z.enum(['image', 'video']).optional() },
   }, args => reply(client.request('/assets' + query(args))));
+  server.registerTool('flow_remove_logo', {
+    description: 'Remove the visible Gemini logo from a saved image or video locally (keeping the original), or restore the preserved original.',
+    inputSchema: {
+      assetId: z.string().min(1),
+      action: z.enum(['remove', 'restore']).optional().default('remove'),
+      wait: z.boolean().optional(),
+      timeoutSec: z.number().int().positive().max(1200).optional(),
+    },
+  }, ({ assetId, action, wait, timeoutSec }) => reply((async () => {
+    if (action === 'restore') {
+      return client.request(assetPath(assetId) + '/restore-original', 'POST');
+    }
+    const res = await client.request<{ asset: MediaAsset; queued: boolean }>(assetPath(assetId) + '/remove-logo', 'POST');
+    if (!wait || !res.queued) return res;
+    const deadline = Date.now() + (timeoutSec ?? 300) * 1000;
+    while (Date.now() < deadline) {
+      const current = await client.request<{ asset: MediaAsset }>(assetPath(assetId));
+      if (current.asset.logoState !== 'pending') return { ...current, queued: false };
+      await delay(750);
+    }
+    const latest = await client.request<{ asset: MediaAsset }>(assetPath(assetId));
+    return { ...latest, queued: latest.asset.logoState === 'pending', waitTimedOut: true };
+  })()));
   server.registerTool('flow_inspect_dom', {
     description: 'Probe Flow controls and selector matches.', inputSchema: { profileId, selectorKey: z.string().optional() },
   }, args => reply(client.request('/diagnostics/dom' + query(args))));
